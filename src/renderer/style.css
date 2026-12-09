@@ -449,6 +449,12 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 18px 0
 .srv-net.sel .srv-folder { color: inherit; }
 .srv-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srv-users { color: var(--muted); font-size: 0.82em; white-space: nowrap; }
+.srv-cat { flex: none; padding: 0 7px; border-radius: 8px; font-size: 0.74em; font-weight: 700; border: 1px solid currentColor; }
+.srv-cat.adultos { color: #b3261e; }
+.srv-cat.descargas { color: #7a4fc4; }
+:root[data-theme='dark'] .srv-cat.adultos { color: #ff8a80; }
+:root[data-theme='dark'] .srv-cat.descargas { color: #c3a6ff; }
+.srv-net.sel .srv-cat { color: inherit; }
 .srv-label { width: 90px; flex: none; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srv-hostname { flex: 1; min-width: 0; font-family: var(--mono); font-size: 0.92em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srv-port { flex: none; padding: 0 6px; border-radius: 7px; font-size: 0.78em; background: var(--panel-2); color: var(--muted); }

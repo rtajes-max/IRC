@@ -38,7 +38,7 @@ function serversOf(e: Entry): CatalogServer[] {
 
 function matches(e: Entry, q: string): boolean {
   if (!q) return true;
-  const hay = [e.net.name, ...serversOf(e).map((s) => s.host), e.kind === 'public' ? `${e.net.lang} ${e.net.website}` : ''].join(' ').toLowerCase();
+  const hay = [e.net.name, ...serversOf(e).map((s) => s.host), e.kind === 'public' ? `${e.net.lang} ${e.net.website} ${e.net.category ?? ''}` : ''].join(' ').toLowerCase();
   return hay.includes(q);
 }
 
@@ -65,6 +65,14 @@ function tlsBadge(s: CatalogServer): HTMLElement {
   const b = el('span', 'srv-port' + (s.tls ? ' tls' : ''), `${s.port}${s.tls ? ' · TLS' : ''}`);
   b.title = s.tls ? 'Conexión cifrada' : 'Sin cifrar';
   return b;
+}
+
+const CATEGORY_LABEL = { adultos: 'Adultos', descargas: 'Descargas' } as const;
+
+function categoryTag(c: 'adultos' | 'descargas'): HTMLElement {
+  const t = el('span', `srv-cat ${c}`, CATEGORY_LABEL[c]);
+  t.title = c === 'adultos' ? 'Red de contenido para adultos' : 'Red dedicada a compartir archivos';
+  return t;
 }
 
 function render(): void {
@@ -96,6 +104,7 @@ function render(): void {
       render();
     });
     row.append(twisty, el('span', 'srv-folder', e.kind === 'mine' ? '★' : '▣'), el('span', 'srv-name', e.net.name));
+    if (e.kind === 'public' && e.net.category) row.append(categoryTag(e.net.category));
     if (e.kind === 'public' && e.net.users) row.append(el('span', 'srv-users', `${e.net.users.toLocaleString('es-ES')} usuarios`));
     row.addEventListener('click', () => select(k));
     row.addEventListener('dblclick', () => connect(e));
@@ -149,6 +158,7 @@ function renderDetail(): void {
   add('Servidor', srv.host);
   add('Puerto', `${srv.port}${srv.tls ? ' (cifrado TLS)' : ' (sin cifrar)'}`);
   if (entry.kind === 'public') {
+    if (entry.net.category) add('Tipo', categoryTag(entry.net.category));
     if (entry.net.lang) add('Idioma', entry.net.lang);
     if (entry.net.users) add('Usuarios', `≈ ${entry.net.users.toLocaleString('es-ES')}`);
     if (entry.net.website) {

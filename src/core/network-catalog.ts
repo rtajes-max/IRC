@@ -1,8 +1,9 @@
 /**
  * Redes IRC públicas activas, con sus servidores. Es la lista que aparece en «Servidores».
  * Datos de netsplit.de (rastreo del 9 de diciembre de 2026) y de la web de cada red (ver `sources`).
- * Solo redes que respondieron en los últimos 30 días, con más de 50 usuarios y no orientadas a
- * contenido adulto o descargas. Si una red no tiene TLS conocido, solo figura su puerto sin cifrar.
+ * Solo redes que respondieron en los últimos 30 días y con más de 50 usuarios. Las dedicadas a
+ * contenido para adultos o a descargas llevan `category`. Si una red no tiene TLS conocido, solo
+ * figura su puerto sin cifrar.
  */
 export interface CatalogServer {
   host: string;
@@ -19,6 +20,8 @@ export interface CatalogNetwork {
   users?: number;
   lang: string;
   notes?: string;
+  /** Redes dedicadas a contenido para adultos o a compartir archivos: se marcan con una etiqueta. */
+  category?: 'adultos' | 'descargas';
   sources?: string[];
   servers: CatalogServer[];
 }
