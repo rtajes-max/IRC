@@ -543,6 +543,58 @@ describe('WHOIS y lista de canales', () => {
   });
 });
 
+describe('filtro de entradas y salidas', () => {
+  it('marca las entradas, salidas y desconexiones y sabe quién ha hablado hace poco', async () => {
+    const net = await import('node:net');
+    let sock: import('node:net').Socket | undefined;
+    const srv = net.createServer((x) => {
+      sock = x;
+      x.setEncoding('utf8');
+      x.on('error', () => undefined);
+      x.on('data', (d: string) => {
+        if (d.includes('USER ')) x.write(':srv 001 yo :Hola\r\n:yo!u@h JOIN #sala\r\n');
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as import('node:net').AddressInfo).port;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'onda-jp-'));
+    const app = new AppCore({ dataDir: dir });
+    expect(app.settings.joinParts).toBe('all');
+    const ev: UiEvent[] = [];
+    app.on('ui', (e: UiEvent) => ev.push(e));
+    const sid = app.connect({ name: 'L', host: '127.0.0.1', port, tls: false, nick: 'yo' });
+    await waitFor(() => ev.some((e) => e.type === 'buffer:add' && e.buffer === '#sala'), 'canal');
+    sock!.write([
+      ':Marcelino5!c1c0d6@vrhov3ok.IP JOIN #sala',
+      ':ana!a@h JOIN #sala',
+      ':ana!a@h PRIVMSG #sala :hola a todos',
+      ':ana!a@h NICK anita',
+      ':Marcelino5!c1c0d6@vrhov3ok.IP PART #sala :adiós',
+      ':anita!a@h QUIT :me voy',
+      ':anita!a@h JOIN #sala',
+    ].join('\r\n') + '\r\n');
+    await waitFor(() => ev.filter((e) => e.type === 'line' && e.buffer === '#sala' && e.line.kind === 'join').length >= 4, 'líneas');
+    const noisy = ev.flatMap((e) => (e.type === 'line' && e.line.noise ? [[e.line.text, e.line.talker, e.line.detail]] : []));
+    expect(noisy).toEqual([
+      ['Marcelino5 ha entrado en #sala', false, 'c1c0d6@vrhov3ok.IP'],
+      ['ana ha entrado en #sala', false, 'a@h'],
+      ['Marcelino5 ha salido de #sala (adiós)', false, 'c1c0d6@vrhov3ok.IP'],
+      ['anita ha abandonado el IRC (me voy)', true, 'a@h'],
+      ['anita ha entrado en #sala', true, 'a@h'],
+    ]);
+    // Tu propia entrada nunca se oculta, y los registros conservan la dirección completa.
+    expect(ev.some((e) => e.type === 'line' && e.line.text === 'Has entrado en #sala' && !e.line.noise)).toBe(true);
+    app.updateSettings({ joinParts: 'talkers', joinPartsByChannel: { 'l|#sala': 'none' } });
+    expect(app.settings.joinPartsByChannel).toEqual({ 'l|#sala': 'none' });
+    app.shutdown();
+    srv.close();
+    const logs = fs.readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith('.log'));
+    const text = logs.map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('');
+    expect(text).toContain('Marcelino5 ha entrado en #sala [c1c0d6@vrhov3ok.IP]');
+    void sid;
+  });
+});
+
 describe('ventanas personalizadas', () => {
   it('/window, /aline, /echo @ventana, on INPUT y cierre', () => {
     const app = new AppCore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'onda-win-')) });

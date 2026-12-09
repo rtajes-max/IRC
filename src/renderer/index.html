@@ -206,6 +206,9 @@
           <select name="layout"><option value="modern">Texto amplio</option><option value="classic">Texto compacto (estilo IRC)</option></select>
         </label>
         <label>Tamaño de letra <input name="fontSize" type="number" min="10" max="24"></label>
+        <label>Entradas y salidas en los canales
+          <select name="joinParts"><option value="all">Mostrar todas</option><option value="talkers">Solo de quien ha hablado (últimos 10 min)</option><option value="none">Ocultar todas</option></select>
+        </label>
         <label class="check"><input name="showTimestamps" type="checkbox"> Mostrar la hora</label>
         <label class="check"><input name="logging" type="checkbox"> Guardar registros de conversación</label>
         <label class="check"><input name="notifications" type="checkbox"> Notificar las menciones</label>

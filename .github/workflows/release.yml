@@ -6,7 +6,9 @@ on:
         description: Publicar como versión descargable (crea la etiqueta v<versión> y adjunta los instaladores)
         type: boolean
         default: false
+  # Cada cambio que entra en main compila los instaladores (se descargan desde Actions, sin publicar).
   push:
+    branches: [main]
     tags: ['v*']
   pull_request:
     paths:
