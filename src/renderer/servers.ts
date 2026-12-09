@@ -146,8 +146,8 @@ function renderDetail(): void {
     dl.append(d);
   };
   const srv = server ?? (entry.kind === 'public' ? entry.net.servers.find((s) => s.tls) ?? entry.net.servers[0] : serversOf(entry)[0]);
-  add('Servidor', `${srv.host}:${srv.port}`);
-  add('Cifrado', srv.tls ? 'Sí (TLS)' : 'No');
+  add('Servidor', srv.host);
+  add('Puerto', `${srv.port}${srv.tls ? ' (cifrado TLS)' : ' (sin cifrar)'}`);
   if (entry.kind === 'public') {
     if (entry.net.lang) add('Idioma', entry.net.lang);
     if (entry.net.users) add('Usuarios', `≈ ${entry.net.users.toLocaleString('es-ES')}`);

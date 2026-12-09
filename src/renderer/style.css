@@ -454,8 +454,8 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 18px 0
 .srv-port { flex: none; padding: 0 6px; border-radius: 7px; font-size: 0.78em; background: var(--panel-2); color: var(--muted); }
 .srv-port.tls { color: var(--join); }
 .srv-host.sel .srv-port { background: rgba(255, 255, 255, 0.2); color: inherit; }
-.srv-actions { width: 220px; flex: none; display: flex; flex-direction: column; gap: 8px; }
-#srv-detail { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--btn-edge); border-radius: var(--radius); background: var(--bg); box-shadow: var(--well); font-size: 0.9em; overflow-wrap: anywhere; }
+.srv-actions { width: 240px; flex: none; display: flex; flex-direction: column; gap: 8px; }
+#srv-detail { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--btn-edge); border-radius: var(--radius); background: var(--bg); box-shadow: var(--well); font-size: 0.9em; overflow-wrap: break-word; }
 #srv-detail h3 { margin: 0 0 6px; font-size: 1em; }
 #srv-detail dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; }
 #srv-detail dt { color: var(--muted); }
