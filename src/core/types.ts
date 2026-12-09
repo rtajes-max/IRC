@@ -49,6 +49,8 @@ export interface Settings {
   floodProtect: boolean;
   /** Lo que se añade al completar un nick al principio de la línea. */
   nickSuffix: string;
+  /** Redes del catálogo que el usuario ha quitado de la lista de servidores. */
+  hiddenNetworks: string[];
   /** Comandos asignados a las teclas de función (F1…F12). */
   fkeys: Record<string, string>;
 }
@@ -121,6 +123,7 @@ export type UiEvent =
   | { type: 'dcc'; dcc: DccInfo }
   | { type: 'dialog'; name: string; view: DialogView | null }
   | { type: 'chanlist'; sid: string; channels: ChannelListEntry[] }
+  | { type: 'chanlist:open'; sid: string }
   | { type: 'scripts' }
   | { type: 'settings'; settings: Settings };
 
