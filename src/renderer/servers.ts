@@ -225,6 +225,8 @@ $('srv-delete').addEventListener('click', async () => {
     st.networks = st.networks.filter((n) => n.name !== name);
   } else {
     const hidden = [...(st.settings.hiddenNetworks ?? []), cur.entry.net.name];
+    // Se aplica ya en la lista; el ajuste guardado llega después por el canal de eventos.
+    st.settings = { ...st.settings, hiddenNetworks: hidden };
     await window.onda.invoke('settings:update', { hiddenNetworks: hidden } satisfies Partial<Settings>);
   }
   selected = '';
@@ -235,6 +237,7 @@ $('srv-sort').addEventListener('click', () => {
   render();
 });
 $('srv-restore').addEventListener('click', async () => {
+  st.settings = { ...st.settings, hiddenNetworks: [] };
   await window.onda.invoke('settings:update', { hiddenNetworks: [] } satisfies Partial<Settings>);
   render();
 });
