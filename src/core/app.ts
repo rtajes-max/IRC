@@ -11,6 +11,7 @@ import { stripFormatting } from './irc/formatting';
 import { IrcMessage, ircLower } from './irc/message';
 import { Logger } from './logs';
 import { describeNumeric } from './numerics';
+import { NETWORK_CATALOG } from './network-catalog';
 import { DialogView, MenuEntry, MslContext, MslEngine, MslHost, newContext, wildMatch } from './msl/engine';
 import {
   BufferType, ChannelListEntry, DccInfo, LOCAL, Line, LineKind, NetworkConfig, NickEntry, STATUS, ScriptInfo, SessionInfo, Settings,
@@ -69,6 +70,7 @@ const DEFAULT_SETTINGS: Settings = {
   floodProtect: true,
   nickSuffix: ': ',
   fkeys: {},
+  hiddenNetworks: [],
 };
 
 /** Abreviaturas de comandos: `/q nick` equivale a `/query nick`, `/ns texto` a `/msg NickServ texto`, etc. */
@@ -831,6 +833,17 @@ export class AppCore extends EventEmitter implements MslHost {
         const saved = this.networks.find((n) => n.name.toLowerCase() === (toks[0] ?? '').toLowerCase());
         if (saved) {
           this.connect(saved);
+          return true;
+        }
+        // Una red del catálogo de «Servidores» por su nombre (como los grupos de servidores de mIRC).
+        const wanted = (toks[0] ?? '').toLowerCase();
+        // Nombre exacto («Libera.Chat»), o sin puntos ni guiones («liberachat») si no parece un servidor.
+        const plain = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const looksLikeHost = /[.:]/.test(wanted);
+        const pub = NETWORK_CATALOG.find((n) => n.name.toLowerCase() === wanted || (!looksLikeHost && plain(n.name) === plain(wanted)));
+        if (pub) {
+          const srv = pub.servers.find((x) => x.tls) ?? pub.servers[0];
+          this.connect({ name: pub.name, host: srv.host, port: srv.port, tls: srv.tls, nick: this.settings.nick });
           return true;
         }
         let [host, portStr] = (toks.shift() ?? '').split(':');

@@ -59,11 +59,12 @@ function renderSaved(): void {
   }
 }
 
-$('btn-connect').addEventListener('click', () => {
-  fillConnect(st.networks[0] ?? { name: 'RogerNet', host: 'irc.rogertp.es', autojoin: ['#general'] });
+/** Abre el formulario de conexión con los datos de una red, para conectar, añadirla o editarla. */
+export function editNetwork(n: Partial<NetworkConfig>): void {
+  fillConnect(n);
   renderSaved();
   dialog('dlg-connect').showModal();
-});
+}
 ($<HTMLFormElement>('connect-form').elements.namedItem('tls') as HTMLInputElement).addEventListener('change', (e) => {
   const port = $<HTMLFormElement>('connect-form').elements.namedItem('port') as HTMLInputElement;
   const on = (e.target as HTMLInputElement).checked;

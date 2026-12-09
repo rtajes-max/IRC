@@ -6,7 +6,8 @@ import { $, el, key } from './dom';
 import { appendFormatted, fmtSize, nickColor, splitRelay } from './format';
 import { MenuItem, showMenu } from './menu';
 import { syncDialog } from './script-dialogs';
-import { chanLists, dialog, listSid, loadScripts, openChanList, renderChanList, renderDcc } from './dialogs';
+import { openServers } from './servers';
+import { chanLists, dialog, editNetwork, listSid, loadScripts, openChanList, renderChanList, renderDcc } from './dialogs';
 import {
   BufferState, LOCAL, MAX_LINES, STATUS, activeBuffer, dccs, ensureSession, getBuffer, isActive, newBuffer, send, sessions, st,
 } from './state';
@@ -888,7 +889,8 @@ function menuItems(name: string): MenuItem[] {
   switch (name) {
     case 'archivo':
       return [
-        ['Conectar…', click('btn-connect')],
+        ['Servidores…', () => openServers()],
+        ['Conectar a mano…', () => editNetwork({ name: '', host: '', port: 6697, tls: true, nick: st.settings.nick })],
         ['Desconectar', () => send('/disconnect')],
         ['Reconectar', () => send('/reconnect')],
         null,
@@ -1000,6 +1002,7 @@ document.querySelectorAll<HTMLButtonElement>('#menubar button').forEach((btn) =>
   });
 });
 
+$('btn-connect').addEventListener('click', () => openServers());
 $('btn-cascade').addEventListener('click', () => arrange('cascade'));
 $('btn-tile').addEventListener('click', () => arrange('grid'));
 $('btn-max').addEventListener('click', () => setMaxed(!desktop.classList.contains('maxed')));

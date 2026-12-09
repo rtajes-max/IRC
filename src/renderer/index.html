@@ -17,7 +17,7 @@
     <button type="button" data-menu="ayuda">Ayuda</button>
   </nav>
   <header id="toolbar">
-    <button id="btn-connect" type="button" class="tb" title="Conectar a un servidor" aria-label="Conectar a un servidor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/></svg></button>
+    <button id="btn-connect" type="button" class="tb" title="Servidores (conectar)" aria-label="Conectar a un servidor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/></svg></button>
     <button id="btn-disconnect" type="button" class="tb" title="Desconectar" aria-label="Desconectar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4M4 4l16 16"/></svg></button>
     <span class="sep" aria-hidden="true"></span>
     <button id="btn-join" type="button" class="tb" title="Entrar en un canal" aria-label="Entrar en un canal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/></svg></button>
@@ -57,6 +57,30 @@
   </footer>
   <div id="context-menu" hidden></div>
   <div id="script-dialogs"></div>
+
+  <dialog id="dlg-servers" class="wide">
+    <h2>Servidores</h2>
+    <div class="servers">
+      <div class="srv-side">
+        <input id="srv-filter" type="search" placeholder="Buscar red o servidor" aria-label="Buscar red o servidor">
+        <div id="srv-tree" role="tree" aria-label="Redes y servidores" tabindex="0"></div>
+        <p class="hint">Doble clic en una red o en un servidor para conectar.</p>
+      </div>
+      <div class="srv-actions">
+        <button type="button" id="srv-connect" class="primary">Conectar</button>
+        <button type="button" id="srv-add">Añadir…</button>
+        <button type="button" id="srv-edit">Editar…</button>
+        <button type="button" id="srv-delete">Borrar</button>
+        <button type="button" id="srv-sort">Ordenar: A–Z</button>
+        <div id="srv-detail"></div>
+      </div>
+    </div>
+    <menu>
+      <button type="button" id="srv-restore" hidden>Restaurar redes quitadas</button>
+      <span class="spacer"></span>
+      <button class="close">Cerrar</button>
+    </menu>
+  </dialog>
 
   <dialog id="dlg-connect">
     <form method="dialog" id="connect-form">
