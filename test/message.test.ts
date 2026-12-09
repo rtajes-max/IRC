@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parseFormatting, stripFormatting } from '../src/core/irc/formatting';
+import { decodeLine } from '../src/core/irc/client';
 import { formatMessage, ircLower, parseMessage } from '../src/core/irc/message';
+import { describeNumeric, duration } from '../src/core/numerics';
 
 describe('parseMessage', () => {
   it('analiza prefijo, comando y parámetros', () => {
@@ -48,5 +50,34 @@ describe('formato mIRC', () => {
 
   it('elimina los códigos', () => {
     expect(stripFormatting('\x02hola\x0f \x0312,4mundo\x03\x1d!')).toBe('hola mundo!');
+  });
+});
+
+describe('descodificación de líneas', () => {
+  it('UTF-8, Latin-1/Windows-1252 y mezcla de ambos en una misma línea', () => {
+    expect(decodeLine(Buffer.from('aquí ñandú 🚀', 'utf8'))).toBe('aquí ñandú 🚀');
+    expect(decodeLine(Buffer.from([0x61, 0x71, 0x75, 0xed, 0x20, 0x80]))).toBe('aquí €');
+    const mixed = Buffer.concat([Buffer.from('las normas se pueden ver aquí ', 'utf8'), Buffer.from([0x44, 0x69, 0x73, 0x66, 0x72, 0xfa, 0x74, 0x65, 0x6e])]);
+    expect(decodeLine(mixed)).toBe('las normas se pueden ver aquí Disfrúten');
+  });
+});
+
+describe('respuestas numéricas', () => {
+  const n = (line: string) => describeNumeric(parseMessage(line)!);
+  it('el WHOIS va a la ventana activa y con texto legible', () => {
+    expect(n(':srv 311 yo Browser ~web host.example * :Developer')).toEqual({ where: 'active', text: 'Browser es ~web@host.example (Developer)' });
+    expect(n(':srv 319 yo Browser :@#unix #python ')).toEqual({ where: 'active', text: 'Browser está en: @#unix #python' });
+    expect(n(':srv 312 yo Browser edinburgh.chathispano.com :Chat Hispano IRC Server 3')?.text).toBe('Browser está en el servidor edinburgh.chathispano.com (Chat Hispano IRC Server 3)');
+    expect(n(':srv 317 yo Browser 3725 1767879817 :seconds idle, signon time')?.text).toMatch(/^Browser lleva 1 h 2 min inactivo; conectado desde el \d\d\/\d\d\/2026 \d\d:\d\d$/);
+    expect(n(':srv 307 yo Browser :es un nick registrado')?.text).toBe('Browser es un nick registrado');
+    expect(n(':srv 330 yo Browser browser :is logged in as')?.text).toBe('Browser ha iniciado sesión como browser');
+    expect(n(':srv 318 yo Browser :End of /WHOIS list.')?.text).toBe('Fin del WHOIS de Browser');
+  });
+  it('los datos de un canal van a ese canal; lo demás, a estado', () => {
+    expect(n(':srv 333 yo #albacete jaydem!u@h 1767879817')).toMatchObject({ where: 'channel', channel: '#albacete' });
+    expect(n(':srv 329 yo #cadiz 1760206378')?.text).toMatch(/^Canal creado el /);
+    expect(n(':srv 372 yo :- Bienvenido')).toBeNull();
+    expect(duration(45)).toBe('45 s');
+    expect(duration(90061)).toBe('1 d 1 h');
   });
 });

@@ -50,6 +50,47 @@ const WANTED_CAPS = [
 ];
 
 /** Cliente IRC con negociación de capacidades IRCv3, SASL PLAIN y seguimiento de estado. */
+const UTF8 = new TextDecoder('utf-8', { fatal: true });
+/** Caracteres de Windows-1252 en el rango 0x80–0x9F (el resto coincide con Latin-1). */
+const CP1252 = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008DŽ\u008F\u0090‘’“”•–—˜™š›œ\u009DžŸ';
+
+/**
+ * Descodifica una línea IRC. Casi todo llega en UTF-8, pero hay clientes antiguos que envían
+ * Windows-1252/Latin-1 y una misma línea puede mezclar ambos (por ejemplo, un tema escrito con
+ * un cliente viejo dentro de una respuesta del servidor). Se descodifica en UTF-8 cada secuencia
+ * válida y como Windows-1252 cada byte suelto que no lo sea, en lugar de convertir la línea entera.
+ */
+export function decodeLine(buf: Buffer): string {
+  try {
+    return UTF8.decode(buf);
+  } catch {
+    /* mezcla de codificaciones: se resuelve byte a byte */
+  }
+  let out = '';
+  let i = 0;
+  while (i < buf.length) {
+    const b = buf[i];
+    const len = b >= 0xf0 && b <= 0xf4 ? 4 : b >= 0xe0 ? 3 : b >= 0xc2 && b <= 0xdf ? 2 : 1;
+    if (b < 0x80) {
+      out += String.fromCharCode(b);
+      i++;
+      continue;
+    }
+    if (len > 1 && i + len <= buf.length) {
+      try {
+        out += UTF8.decode(buf.subarray(i, i + len));
+        i += len;
+        continue;
+      } catch {
+        /* no es una secuencia UTF-8 válida */
+      }
+    }
+    out += b >= 0x80 && b <= 0x9f ? CP1252[b - 0x80] : String.fromCharCode(b);
+    i++;
+  }
+  return out;
+}
+
 export class IrcClient extends EventEmitter {
   nick: string;
   registered = false;
@@ -291,12 +332,7 @@ export class IrcClient extends EventEmitter {
     while ((idx = this.inbuf.indexOf(0x0a)) !== -1) {
       const lineBuf = this.inbuf.subarray(0, idx);
       this.inbuf = this.inbuf.subarray(idx + 1);
-      let line: string;
-      try {
-        line = new TextDecoder('utf-8', { fatal: true }).decode(lineBuf);
-      } catch {
-        line = lineBuf.toString('latin1');
-      }
+      let line = decodeLine(lineBuf);
       line = line.replace(/\r$/, '');
       if (!line) continue;
       this.emit('raw', 'in', line);

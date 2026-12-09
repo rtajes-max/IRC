@@ -6,7 +6,7 @@ import { $, el, key } from './dom';
 import { appendFormatted, fmtSize, nickColor, splitRelay } from './format';
 import { MenuItem, showMenu } from './menu';
 import { syncDialog } from './script-dialogs';
-import { chanLists, dialog, listSid, loadScripts, renderChanList, renderDcc } from './dialogs';
+import { chanLists, dialog, listSid, loadScripts, openChanList, renderChanList, renderDcc } from './dialogs';
 import {
   BufferState, LOCAL, MAX_LINES, STATUS, activeBuffer, dccs, ensureSession, getBuffer, isActive, newBuffer, send, sessions, st,
 } from './state';
@@ -684,6 +684,9 @@ function onUi(ev: UiEvent): void {
     }
     case 'dialog':
       syncDialog(ev.name, ev.view);
+      break;
+    case 'chanlist:open':
+      openChanList(ev.sid, true);
       break;
     case 'chanlist':
       chanLists.set(ev.sid, ev.channels);

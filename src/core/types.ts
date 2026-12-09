@@ -121,6 +121,7 @@ export type UiEvent =
   | { type: 'dcc'; dcc: DccInfo }
   | { type: 'dialog'; name: string; view: DialogView | null }
   | { type: 'chanlist'; sid: string; channels: ChannelListEntry[] }
+  | { type: 'chanlist:open'; sid: string }
   | { type: 'scripts' }
   | { type: 'settings'; settings: Settings };
 

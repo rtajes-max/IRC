@@ -10,6 +10,7 @@ import { IrcClient, MessageEvent } from './irc/client';
 import { stripFormatting } from './irc/formatting';
 import { IrcMessage, ircLower } from './irc/message';
 import { Logger } from './logs';
+import { describeNumeric } from './numerics';
 import { DialogView, MenuEntry, MslContext, MslEngine, MslHost, newContext, wildMatch } from './msl/engine';
 import {
   BufferType, ChannelListEntry, DccInfo, LOCAL, Line, LineKind, NetworkConfig, NickEntry, STATUS, ScriptInfo, SessionInfo, Settings,
@@ -496,6 +497,8 @@ export class AppCore extends EventEmitter implements MslHost {
         s.chanlist = [];
         return;
       }
+      // Algunos servidores no envían el 321 de inicio: la lista empieza con el primer 322.
+      if (msg.command === '322' && !s.chanlist) s.chanlist = [];
       if (msg.command === '322' && s.chanlist) {
         if (s.chanlist.length < 20000) s.chanlist.push({ name: msg.params[1] ?? '', users: Number(msg.params[2]) || 0, topic: msg.params[3] ?? '' });
         return;
@@ -519,7 +522,13 @@ export class AppCore extends EventEmitter implements MslHost {
         c.send(`MONITOR + ${this.settings.notify.join(',')}`);
       }
       const r = this.engine.fire('RAW', base({ numeric: msg.command, rawmsg: msg.raw, text: msg.params.join(' ') }), true);
-      if (!r.haltdef && !['353', '366'].includes(msg.command)) {
+      const view = r.haltdef ? null : describeNumeric(msg);
+      if (view) {
+        // WHOIS y similares a la ventana activa de esta conexión; datos de canal a su canal.
+        const here = this.active.sid === sid && s.buffers.has(ircLower(this.active.buffer)) ? this.active.buffer : STATUS;
+        const target = view.where === 'active' ? here : view.where === 'channel' && view.channel && s.buffers.has(ircLower(view.channel)) ? view.channel : STATUS;
+        this.line(sid, s.buffers.get(ircLower(target))?.name ?? STATUS, 'server', view.text);
+      } else if (!r.haltdef && !['353', '366'].includes(msg.command)) {
         const isError = /^[45]\d\d$/.test(msg.command);
         const target = isError && this.active.sid === sid ? this.active.buffer : STATUS;
         this.line(sid, s.buffers.has(ircLower(target)) ? target : STATUS, isError ? 'error' : 'server', text);
@@ -952,7 +961,9 @@ export class AppCore extends EventEmitter implements MslHost {
       }
       case 'list':
         if (!online()) return fail('No estás conectado');
+        s!.chanlist = undefined;
         s!.client.send(args ? `LIST ${args}` : 'LIST');
+        this.ui({ type: 'chanlist:open', sid });
         this.note(sid, STATUS, 'Pidiendo la lista de canales…');
         return true;
       case 'ignore':

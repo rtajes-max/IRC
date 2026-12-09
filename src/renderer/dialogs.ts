@@ -361,6 +361,15 @@ export function renderChanList(): void {
   }
 }
 
+/** Abre la lista de canales de una conexión, vacía y «pidiendo…» hasta que lleguen los datos. */
+export function openChanList(sid: string, loading: boolean): void {
+  listSid = sid;
+  if (loading) chanLists.delete(sid);
+  const dlg = dialog('dlg-list');
+  if (!dlg.open) dlg.showModal();
+  renderChanList();
+}
+
 function requestChanList(): void {
   chanLists.delete(listSid);
   renderChanList();
@@ -373,10 +382,11 @@ $('btn-list').addEventListener('click', () => {
     send('/list'); // muestra el aviso de «No estás conectado» en la ventana activa
     return;
   }
-  listSid = s.info.sid;
-  dialog('dlg-list').showModal();
-  if (chanLists.has(listSid)) renderChanList();
-  else requestChanList();
+  if (chanLists.has(s.info.sid)) openChanList(s.info.sid, false);
+  else {
+    listSid = s.info.sid;
+    requestChanList();
+  }
 });
 $('list-refresh').addEventListener('click', requestChanList);
 $('list-filter').addEventListener('input', renderChanList);

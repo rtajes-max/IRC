@@ -497,6 +497,52 @@ describe('ausencia, lag y protección contra inundaciones', () => {
   }, 20000);
 });
 
+describe('WHOIS y lista de canales', () => {
+  it('el WHOIS sale en la ventana activa y /list abre la lista aunque falte el 321', async () => {
+    const net = await import('node:net');
+    let sock: import('node:net').Socket | undefined;
+    const srv = net.createServer((x) => {
+      sock = x;
+      x.setEncoding('utf8');
+      x.on('error', () => undefined);
+      let buf = '';
+      x.on('data', (d: string) => {
+        buf += d;
+        let i: number;
+        while ((i = buf.indexOf('\r\n')) !== -1) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          if (line.startsWith('USER ')) x.write(':srv 001 yo :Hola\r\n:yo!u@h JOIN #sala\r\n:srv 333 yo #sala ana!a@h 1767879817\r\n');
+          else if (line === 'WHOIS ana') x.write(':srv 311 yo ana ~a host * :Ana\r\n:srv 307 yo ana :es un nick registrado\r\n:srv 318 yo ana :End of /WHOIS list.\r\n');
+          else if (line === 'LIST') x.write(':srv 322 yo #uno 12 :Tema uno\r\n:srv 322 yo #dos 40 :Tema dos\r\n:srv 323 yo :End of /LIST\r\n');
+        }
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as import('node:net').AddressInfo).port;
+    const app = new AppCore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'onda-whois-')) });
+    const ev: UiEvent[] = [];
+    app.on('ui', (e: UiEvent) => ev.push(e));
+    const sid = app.connect({ name: 'L', host: '127.0.0.1', port, tls: false, nick: 'yo' });
+    await waitFor(() => ev.some((e) => e.type === 'buffer:add' && e.buffer === '#sala'), 'canal');
+    await waitFor(() => ev.some((e) => e.type === 'line' && e.buffer === '#sala' && e.line.text.startsWith('Tema puesto por ana')), 'tema en el canal');
+    app.setActive(sid, '#sala');
+    app.input(sid, '#sala', '/whois ana');
+    await waitFor(() => ev.some((e) => e.type === 'line' && e.line.text === 'Fin del WHOIS de ana'), 'whois');
+    const whois = ev.flatMap((e) => (e.type === 'line' && /ana (es|ha)|WHOIS de ana/.test(e.line.text) ? [`${e.buffer}|${e.line.text}`] : []));
+    expect(whois).toEqual(['#sala|ana es ~a@host (Ana)', '#sala|ana es un nick registrado', '#sala|Fin del WHOIS de ana']);
+    app.input(sid, '#sala', '/list');
+    expect(ev.some((e) => e.type === 'chanlist:open' && e.sid === sid)).toBe(true);
+    await waitFor(() => ev.some((e) => e.type === 'chanlist'), 'lista');
+    const list = ev.find((e) => e.type === 'chanlist');
+    expect(list?.type === 'chanlist' && list.channels.map((c) => c.name)).toEqual(['#dos', '#uno']);
+    expect(ev.some((e) => e.type === 'line' && e.line.text.includes('#uno 12'))).toBe(false);
+    void sock;
+    app.shutdown();
+    srv.close();
+  });
+});
+
 describe('ventanas personalizadas', () => {
   it('/window, /aline, /echo @ventana, on INPUT y cierre', () => {
     const app = new AppCore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'onda-win-')) });
