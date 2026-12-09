@@ -51,9 +51,15 @@ export interface Settings {
   nickSuffix: string;
   /** Redes del catálogo que el usuario ha quitado de la lista de servidores. */
   hiddenNetworks: string[];
+  /** Qué entradas, salidas y desconexiones se ven en los canales: todas, solo las de quien ha hablado hace poco, o ninguna. */
+  joinParts: JoinPartMode;
+  /** Excepciones por canal (clave «red|#canal» en minúsculas). */
+  joinPartsByChannel: Record<string, JoinPartMode>;
   /** Comandos asignados a las teclas de función (F1…F12). */
   fkeys: Record<string, string>;
 }
+
+export type JoinPartMode = 'all' | 'talkers' | 'none';
 
 export type LineKind =
   | 'msg' | 'action' | 'notice' | 'info' | 'error' | 'join' | 'part' | 'quit' | 'kick' | 'nick' | 'topic' | 'mode'
@@ -69,6 +75,12 @@ export interface Line {
   highlight?: boolean;
   history?: boolean;
   msgid?: string;
+  /** Entrada, salida o desconexión de otra persona (se puede ocultar). */
+  noise?: boolean;
+  /** Esa persona había hablado en el canal en los últimos diez minutos. */
+  talker?: boolean;
+  /** Dato secundario que se muestra al pasar el ratón (p. ej. usuario@máquina). */
+  detail?: string;
 }
 
 export type BufferType = 'status' | 'channel' | 'query' | 'dcc' | 'custom';

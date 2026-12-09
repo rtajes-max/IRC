@@ -38,7 +38,12 @@ interface Session {
   /** Protección contra inundaciones: marcas de tiempo recientes por nick e ignorados temporales. */
   flood: Map<string, number[]>;
   tempIgnore: Map<string, number>;
+  /** Cuándo habló por última vez cada nick en cada canal (para el filtro de entradas y salidas). */
+  spoke: Map<string, Map<string, number>>;
 }
+
+/** Tiempo durante el que se sigue mostrando la entrada o salida de alguien que ha hablado. */
+export const TALKER_WINDOW = 10 * 60 * 1000;
 
 interface DccEntry {
   info: DccInfo;
@@ -71,6 +76,8 @@ const DEFAULT_SETTINGS: Settings = {
   nickSuffix: ': ',
   fkeys: {},
   hiddenNetworks: [],
+  joinParts: 'all',
+  joinPartsByChannel: {},
 };
 
 /** Abreviaturas de comandos: `/q nick` equivale a `/query nick`, `/ns texto` a `/msg NickServ texto`, etc. */
@@ -269,9 +276,15 @@ export class AppCore extends EventEmitter implements MslHost {
       case 'msg': out = `<${line.prefix ?? ''}${line.nick}> ${plain}`; break;
       case 'action': out = `* ${line.nick} ${plain}`; break;
       case 'notice': out = `-${line.nick}- ${plain}`; break;
-      default: out = `* ${plain}`;
+      default: out = `* ${plain}${line.detail ? ` [${line.detail}]` : ''}`;
     }
     this.logger.append(s.cfg.name || s.cfg.host, buffer, out, new Date(line.time));
+  }
+
+  /** ¿Ha hablado este nick en el canal hace poco? */
+  private talker(s: Session, channel: string, nick: string): boolean {
+    const t = s.spoke.get(ircLower(channel))?.get(ircLower(nick));
+    return t !== undefined && Date.now() - t < TALKER_WINDOW;
   }
 
   private note(sid: string, buffer: string, text: string): void {
@@ -373,7 +386,7 @@ export class AppCore extends EventEmitter implements MslHost {
     const sid = 's' + this.nextSid++;
     const s: Session = {
       sid, cfg, client: this.makeClient(cfg), buffers: new Map(), state: 'connecting', reconnects: 0, reconnectTimer: null,
-      flood: new Map(), tempIgnore: new Map(),
+      flood: new Map(), tempIgnore: new Map(), spoke: new Map(),
     };
     this.sessions.set(sid, s);
     this.ui({ type: 'session', ...this.sessionInfo(s) });
@@ -563,6 +576,14 @@ export class AppCore extends EventEmitter implements MslHost {
         nick: m.from, prefix, self: m.self, highlight, history: m.history, time: m.time.getTime(), msgid: m.tags.msgid,
       });
       this.ui({ type: 'typing', sid, buffer, nick: m.from, state: 'done' });
+      if (isChan && !m.self && m.kind !== 'notice') {
+        const ch = ircLower(m.target);
+        let map = s.spoke.get(ch);
+        if (!map) s.spoke.set(ch, (map = new Map()));
+        const at = Math.min(m.time.getTime(), Date.now());
+        if (at > (map.get(ircLower(m.from)) ?? 0)) map.set(ircLower(m.from), at);
+        if (map.size > 500) for (const [n, t] of map) if (Date.now() - t > TALKER_WINDOW) map.delete(n);
+      }
       // Sistema de ausencia: se anota quién escribió y, si procede, se le avisa una vez cada diez minutos.
       if (s.away && highlight) {
         const t = new Date(m.time);
@@ -586,7 +607,10 @@ export class AppCore extends EventEmitter implements MslHost {
         c.requestHistory(e.channel);
       }
       if (!this.engine.fire('JOIN', init, true).haltdef) {
-        this.line(sid, b.name, 'join', e.self ? `Has entrado en ${e.channel}` : `${e.nick} (${e.hostmask}) ha entrado en ${e.channel}`, { nick: e.nick });
+        if (e.self) this.line(sid, b.name, 'join', `Has entrado en ${e.channel}`, { nick: e.nick });
+        else this.line(sid, b.name, 'join', `${e.nick} ha entrado en ${e.channel}`, {
+          nick: e.nick, noise: true, talker: this.talker(s, e.channel, e.nick), detail: e.hostmask,
+        });
       }
       this.emitNicks(s, e.channel);
       this.engine.fire('JOIN', init);
@@ -594,9 +618,13 @@ export class AppCore extends EventEmitter implements MslHost {
 
     c.on('part', (e: { nick: string; channel: string; reason: string; hostmask: string; self: boolean }) => {
       const init = base({ nick: e.nick, chan: e.channel, target: e.channel, address: e.hostmask, text: e.reason, isMe: e.self });
-      if (e.self) this.removeBuffer(s, e.channel);
-      else if (!this.engine.fire('PART', init, true).haltdef) {
-        this.line(sid, e.channel, 'part', `${e.nick} ha salido de ${e.channel}${e.reason ? ` (${e.reason})` : ''}`, { nick: e.nick });
+      if (e.self) {
+        this.removeBuffer(s, e.channel);
+        s.spoke.delete(ircLower(e.channel));
+      } else if (!this.engine.fire('PART', init, true).haltdef) {
+        this.line(sid, e.channel, 'part', `${e.nick} ha salido de ${e.channel}${e.reason ? ` (${e.reason})` : ''}`, {
+          nick: e.nick, noise: true, talker: this.talker(s, e.channel, e.nick), detail: e.hostmask,
+        });
         this.emitNicks(s, e.channel);
       }
       this.engine.fire('PART', init);
@@ -613,7 +641,9 @@ export class AppCore extends EventEmitter implements MslHost {
       const init = base({ nick: e.nick, address: e.hostmask, text: e.reason });
       const hide = this.engine.fire('QUIT', init, true).haltdef;
       for (const ch of e.channels) {
-        if (!hide) this.line(sid, ch, 'quit', `${e.nick} ha abandonado el IRC${e.reason ? ` (${e.reason})` : ''}`, { nick: e.nick });
+        if (!hide) this.line(sid, ch, 'quit', `${e.nick} ha abandonado el IRC${e.reason ? ` (${e.reason})` : ''}`, {
+          nick: e.nick, noise: true, talker: this.talker(s, ch, e.nick), detail: e.hostmask,
+        });
         this.emitNicks(s, ch);
       }
       if (!hide && s.buffers.has(ircLower(e.nick))) this.line(sid, e.nick, 'quit', `${e.nick} ha abandonado el IRC`);
@@ -623,6 +653,12 @@ export class AppCore extends EventEmitter implements MslHost {
     c.on('nick', (e: { oldNick: string; newNick: string; channels: string[]; self: boolean }) => {
       const text = e.self ? `Ahora eres ${e.newNick}` : `${e.oldNick} ahora es ${e.newNick}`;
       for (const ch of e.channels) {
+        const map = s.spoke.get(ircLower(ch));
+        const t = map?.get(ircLower(e.oldNick));
+        if (map && t !== undefined) {
+          map.delete(ircLower(e.oldNick));
+          map.set(ircLower(e.newNick), t);
+        }
         this.line(sid, ch, 'nick', text, { nick: e.newNick });
         this.emitNicks(s, ch);
       }

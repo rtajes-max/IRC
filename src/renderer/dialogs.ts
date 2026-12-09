@@ -115,6 +115,7 @@ $('settings-form').addEventListener('submit', async () => {
     layout: String(f.get('layout')) === 'modern' ? 'modern' : 'classic',
     fontSize: Math.min(24, Math.max(10, Number(f.get('fontSize')) || 14)),
     showTimestamps: f.has('showTimestamps'),
+    joinParts: (['all', 'talkers', 'none'] as const).find((m) => m === f.get('joinParts')) ?? 'all',
     logging: f.has('logging'),
     notifications: wantsNotif,
     sendTyping: f.has('sendTyping'),

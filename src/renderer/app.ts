@@ -1,6 +1,6 @@
 import { stripFormatting } from '../core/irc/formatting';
 import type {
-  BufferType, ChannelListEntry, DccInfo, Line, NetworkConfig, NickEntry, ScriptInfo, SessionInfo, Settings, Snapshot, UiEvent,
+  BufferType, ChannelListEntry, DccInfo, JoinPartMode, Line, NetworkConfig, NickEntry, ScriptInfo, SessionInfo, Settings, Snapshot, UiEvent,
 } from '../core/types';
 import { $, el, key } from './dom';
 import { appendFormatted, fmtSize, nickColor, splitRelay } from './format';
@@ -271,6 +271,7 @@ function ensureWin(sid: string, b: BufferState): Win {
       ['Buscar…', () => $('btn-find').click()],
       ['Limpiar la ventana', () => send('/clear')],
     );
+    if (b.type === 'channel') items.push(null, ...joinPartItems(sid, b.name));
     // Popups de los scripts para canal, privado o estado
     const extra = await scriptItems();
     if (extra.length) items.push(null, ...extra);
@@ -485,6 +486,47 @@ function matchesFind(line: Line): boolean {
   return !findQuery || `${line.nick ?? ''} ${stripFormatting(line.text)}`.toLowerCase().includes(findQuery);
 }
 
+// Filtro de entradas, salidas y desconexiones en los canales
+const JOIN_PART_LABELS: Record<JoinPartMode, string> = {
+  all: 'Mostrar todas',
+  talkers: 'Solo de quien ha hablado',
+  none: 'Ocultar todas',
+};
+const JOIN_PART_MODES = Object.keys(JOIN_PART_LABELS) as JoinPartMode[];
+
+function chanKey(sid: string, channel: string): string {
+  return `${key(sessions.get(sid)?.info.name ?? '')}|${key(channel)}`;
+}
+
+function joinPartMode(sid: string, channel: string): JoinPartMode {
+  return st.settings.joinPartsByChannel?.[chanKey(sid, channel)] ?? st.settings.joinParts ?? 'all';
+}
+
+/** Entradas y salidas que no se ven según el filtro del canal (siguen en los registros). */
+function hiddenLine(sid: string, b: BufferState, line: Line): boolean {
+  if (!line.noise || b.type !== 'channel') return false;
+  const mode = joinPartMode(sid, b.name);
+  return mode === 'none' || (mode === 'talkers' && !line.talker);
+}
+
+function setChannelJoinParts(sid: string, channel: string, mode: JoinPartMode | null): void {
+  const map = { ...(st.settings.joinPartsByChannel ?? {}) };
+  if (mode) map[chanKey(sid, channel)] = mode;
+  else delete map[chanKey(sid, channel)];
+  st.settings = { ...st.settings, joinPartsByChannel: map };
+  void window.onda.invoke('settings:update', { joinPartsByChannel: map });
+}
+
+function joinPartItems(sid: string, channel: string): MenuItem[] {
+  const own = st.settings.joinPartsByChannel?.[chanKey(sid, channel)];
+  const tick = (on: boolean, label: string) => (on ? '✓ ' : '\u2003 ') + '\u2003' + label;
+  return [
+    ['Entradas y salidas en este canal', null],
+    ...JOIN_PART_MODES.map((m): MenuItem => [tick(own === m, JOIN_PART_LABELS[m]), () => setChannelJoinParts(sid, channel, m)]),
+    [tick(!own, `Como en el resto (${JOIN_PART_LABELS[st.settings.joinParts ?? 'all'].toLowerCase()})`), () => setChannelJoinParts(sid, channel, null)],
+  ];
+}
+
 function lineRow(b: BufferState, line: Line): HTMLElement {
   const row = el('div', `row ${line.kind}`);
   if (findQuery && matchesFind(line)) row.classList.add('match');
@@ -512,6 +554,7 @@ function lineRow(b: BufferState, line: Line): HTMLElement {
   if (line.kind === 'action') body.append(`* ${splitRelay(line.nick ?? '').name} `);
   else if (line.kind !== 'msg' && line.kind !== 'notice' && line.kind !== 'echo') body.append('· ');
   appendFormatted(body, line.text);
+  if (line.detail) body.title = `${line.nick ?? ''} (${line.detail})`;
   if (line.msgid) {
     row.dataset.msgid = line.msgid;
     for (const r of b.reactions.get(line.msgid) ?? []) body.append(el('span', 'react', r));
@@ -535,7 +578,7 @@ function renderLog(w: Win | undefined = winOf(st.active.sid, st.active.buffer)):
   if (!b) return;
   if (!b.lines.length) w.log.append(el('div', 'empty', 'Aún no hay mensajes aquí.'));
   const frag = document.createDocumentFragment();
-  for (const l of b.lines) frag.append(lineRow(b, l));
+  for (const l of b.lines) if (!hiddenLine(w.sid, b, l)) frag.append(lineRow(b, l));
   w.log.append(frag);
   w.log.scrollTop = w.log.scrollHeight;
 }
@@ -613,7 +656,7 @@ function onUi(ev: UiEvent): void {
       }
       if (b.lines.length > MAX_LINES) b.lines.splice(0, b.lines.length - MAX_LINES);
       const lw = winOf(sid, b.name);
-      if (lw) {
+      if (lw && !hiddenLine(sid, b, ev.line)) {
         const wl = lw.log;
         const atBottom = wl.scrollHeight - wl.scrollTop - wl.clientHeight < 60;
         wl.querySelector('.empty')?.remove();
@@ -925,6 +968,12 @@ function menuItems(name: string): MenuItem[] {
         ]),
         null,
         [tick(st.settings.showTimestamps, 'Mostrar la hora'), () => window.onda.invoke('settings:update', { showTimestamps: !st.settings.showTimestamps })],
+        null,
+        ['Entradas y salidas en los canales', null],
+        ...JOIN_PART_MODES.map((m): MenuItem => [
+          tick((st.settings.joinParts ?? 'all') === m, '\u2003' + JOIN_PART_LABELS[m]),
+          () => window.onda.invoke('settings:update', { joinParts: m }),
+        ]),
         null,
         ...(['classic', 'dark', 'light'] as const).map((t): MenuItem => [
           tick(st.settings.theme === t, { classic: 'Tema clásico', dark: 'Tema oscuro', light: 'Tema claro' }[t]),
