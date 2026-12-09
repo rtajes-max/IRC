@@ -353,6 +353,11 @@ body.status-top #statusbar { border-top: 0; border-bottom: 1px solid var(--btn-e
 :root[data-theme='dark'] .net-tag[data-net='whatsapp'] { color: #6fd596; border-color: #6fd596; }
 :root[data-theme='dark'] .net-tag[data-net='signal'] { color: #94adff; border-color: #94adff; }
 
+/* Lo que envía el servidor (mensaje de bienvenida, dibujos en texto, WHOIS) va en letra de ancho
+   fijo: esos dibujos solo se leen si cada carácter ocupa lo mismo. */
+.row.server .body { font-family: var(--mono); font-size: 0.93em; line-height: 1.3; }
+.row.server { padding-top: 0; padding-bottom: 0; }
+
 /* -------------------------------------------------------------------------- 6. Menús y diálogos */
 #context-menu {
   position: fixed;
