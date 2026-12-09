@@ -18,9 +18,11 @@ describe('catálogo de redes', () => {
         expect(s.port).toBeLessThan(65536);
       }
       if (n.website) expect(n.website).toMatch(/^https?:\/\//);
+      if (n.category) expect(['adultos', 'descargas']).toContain(n.category);
     }
     const users = NETWORK_CATALOG.map((n) => n.users ?? 0).filter(Boolean);
     expect([...users].sort((a, b) => b - a)).toEqual(users);
+    expect(NETWORK_CATALOG.filter((n) => n.category).map((n) => n.name)).toContain('P2P-NET');
     expect(NETWORK_CATALOG.find((n) => n.name === 'Libera.Chat')?.servers[0]).toMatchObject({ host: 'irc.libera.chat', port: 6697, tls: true });
   });
 
