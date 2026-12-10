@@ -186,7 +186,6 @@ export function barMenu(name: BarMenu, c: BarContext): MenuItem[] {
         { label: '&Scripts…', key: key('scripts'), run: run('scripts') },
         ...(c.servicesNet ? [{ label: `Ser&vicios de ${literal(c.servicesNet)}…`, run: run('servicesEditor') }] : []),
         null,
-        { label: 'Panel de &control…', run: run('panel') },
         { label: 'A&justes…', key: [key('settings'), 'Ctrl+,'].join(' / '), run: run('settings') },
       ];
     case 'ventana': {
@@ -232,9 +231,10 @@ export function barMenu(name: BarMenu, c: BarContext): MenuItem[] {
     case 'ayuda':
       return [
         { label: '&Atajos de teclado…', key: key('help'), run: run('help') },
-        { label: '&Comandos', hint: '/help', run: run('commands') },
+        { label: '&Primeros pasos…', run: run('firstSteps') },
+        { label: '&Comandos…', hint: '/help', run: run('commands') },
         null,
-        { label: 'Acerca &de Onda IRC', run: run('about') },
+        { label: 'Acerca &de Onda IRC…', run: run('about') },
       ];
   }
 }

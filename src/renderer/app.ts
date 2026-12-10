@@ -13,7 +13,7 @@ import { openServicesEditor, profileFor, serviceBot, serviceCommand, serviceItem
 import { NickTarget, canModerate, nickMenuItems, nickMenuLabel, prefixName } from './nickmenu';
 import {
   AskField, askFields, askJoin, chanListError, chanListProgress, chanLists, confirmAsk, dialog, editNetwork, listSid, loadScripts, msSinceDialogClose,
-  openAway, openChanList, openDcc, openFkeys, openIgnore, openLogs, openPanel, openScripts, rememberChannel, renderChanList, renderDcc,
+  openAbout, openAway, openChanList, openCommands, openDcc, openFkeys, openIgnore, openLogs, openScripts, openSettings, openSteps, rememberChannel, renderChanList, renderDcc,
 } from './dialogs';
 import { COLOR_NAMES, HistoryCursor, formatCode, historyStep, inputIgnores, shouldComplete, withMention } from './logic';
 import { fold } from './menu-model';
@@ -22,6 +22,7 @@ import {
   FORMAT_ITEMS, WinMenuContext, awayMenuItems, connectionMenuItems, inputMenuItems, logMenuItems, statusbarMenuItems, switchbarMenuItems,
   tabMenuItems, toolbarMenuItems, topicMenuItems, windowMenuText, windowsMenuItems,
 } from './winmenu';
+import { expandFkey, fkeyId, fkeyLabel } from './fkeys';
 import { SHORTCUTS, findShortcut, isAltGr, nextWithActivity, zoomStep } from './shortcuts';
 import {
   BufferState, LOCAL, MAX_LINES, SessionState, STATUS, activeBuffer, dccs, ensureSession, getBuffer, isActive, newBuffer, send, sessions, st,
@@ -1515,15 +1516,17 @@ function notifyTyping(state: 'active' | 'done'): void {
 
 let completion: { start: number; matches: string[]; index: number; base: string } | null = null;
 
-function tabComplete(): void {
+/** Completa el nick (o canal, o comando) en la caja de la ventana `w`, no en la de la ventana activa global. */
+function tabComplete(w: Win): void {
+  const input = w.input;
   const pos = input.selectionStart;
   if (!completion) {
     const before = input.value.slice(0, pos);
     const m = /(\S+)$/.exec(before);
     if (!m) return;
     const word = m[1].toLowerCase();
-    const b = activeBuffer();
-    const s = sessions.get(st.active.sid);
+    const b = getBuffer(w.sid, w.name);
+    const s = sessions.get(w.sid);
     const pool = word.startsWith('#')
       ? [...(s?.buffers.values() ?? [])].filter((x) => x.type === 'channel').map((x) => x.name)
       : word.startsWith('/')
@@ -1590,7 +1593,7 @@ function attachInput(w: Win): void {
       // Sin trampa de foco: Mayús+Tab nunca se intercepta y Tab solo completa tras un trozo de palabra.
       if (e.shiftKey || !shouldComplete(box.value.slice(0, box.selectionStart), !!completion)) return;
       e.preventDefault();
-      tabComplete();
+      tabComplete(w);
     } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !box.value.includes('\n')) {
       const text = historyStep(history, w.hist, box.value, e.key === 'ArrowUp' ? 1 : -1);
       if (text === null) return;
@@ -1635,20 +1638,32 @@ document.addEventListener('contextmenu', (e) => {
 document.addEventListener('click', (e) => {
   if (!$('context-menu').hidden && !inMenu(e.target)) hideMenu();
 });
+/** Ejecuta la tecla de función del usuario en la ventana activa, con $snick (selección de la lista), $chan y $me. */
+function runFkey(id: string, cmd: string): void {
+  const b = activeBuffer();
+  const w = winOf(st.active.sid, st.active.buffer);
+  const me = sessions.get(st.active.sid)?.info.nick ?? '';
+  const snick = w && b?.type === 'channel' ? selectedNicks(w).filter((n) => key(n) !== key(me)) : [];
+  const r = expandFkey(cmd, { snick, chan: b?.type === 'channel' ? b.name : undefined, me });
+  if ('error' in r) return announce(`${fkeyLabel(id)}: ${r.error}`);
+  send(r.text);
+  if (/\$snick/i.test(cmd)) announce(`${fkeyLabel(id)}: ${r.text}`);
+}
+
 // Atajos globales (tabla SHORTCUTS) y teclas de función del usuario.
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('context-menu').hidden) hideMenu(true);
   if (e.defaultPrevented || !$('context-menu').hidden || inMenu(e.target)) return;
   const modal = !!document.querySelector('dialog[open]');
   const altGraph = e.getModifierState?.('AltGraph');
-  // Teclas de función asignadas (F1 y F6 también, con aviso en su diálogo); F10 y Mayús+F10 nunca.
-  if (!modal && /^F([1-9]|1[0-2])$/.test(e.key) && e.key !== 'F10' && !e.ctrlKey && !e.altKey && !e.metaKey) {
-    const cmd = st.settings.fkeys?.[e.shiftKey ? 'S' + e.key : e.key];
-    if (cmd) {
-      e.preventDefault();
-      send(cmd);
-      return;
-    }
+  // Teclas de función asignadas (F, Mayús+F, Ctrl+F; F1 y F6 también, con aviso en su diálogo). F10, Mayús+F10 y
+  // Ctrl+F6 nunca: abren la barra de menús, el menú contextual y saltan entre zonas.
+  const fk = !modal && !altGraph ? fkeyId(e) : undefined;
+  const fcmd = fk ? st.settings.fkeys?.[fk] : undefined;
+  if (fk && fcmd) {
+    e.preventDefault();
+    runFkey(fk, fcmd);
+    return;
   }
   const sc = findShortcut({ key: e.key, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey, altGraph });
   if (!sc || (modal && !sc.always)) return;
@@ -1987,8 +2002,7 @@ const ACTIONS: Record<string, (arg?: string, e?: MouseEvent | KeyboardEvent) => 
     const s = netTarget();
     if (s) openServicesEditor(s.info.sid);
   },
-  panel: () => openPanel(),
-  settings: () => $('btn-settings').click(),
+  settings: () => openSettings(),
   // Ventana
   nextWin: () => cycleWindow(1),
   prevWin: () => cycleWindow(-1),
@@ -2009,8 +2023,9 @@ const ACTIONS: Record<string, (arg?: string, e?: MouseEvent | KeyboardEvent) => 
   zonePrev: () => moveZone(-1),
   // Ayuda
   help: () => openKeysHelp(),
-  commands: () => send('/help'),
-  about: () => send('/echo -a Onda IRC · cliente IRC con scripting compatible con mIRC'),
+  firstSteps: () => openSteps(),
+  commands: () => openCommands(),
+  about: () => openAbout(appVersion),
 };
 
 function runAction(id: string, arg?: string, e?: MouseEvent | KeyboardEvent): void {
@@ -2300,6 +2315,7 @@ function openKeysHelp(): void {
   dialog('dlg-keys').showModal();
   box.scrollTop = 0;
 }
+$('steps-keys').addEventListener('click', () => openKeysHelp());
 
 // ------------------------------------------------- barra de botones (role=toolbar)
 
@@ -2504,8 +2520,12 @@ $('find-close').addEventListener('click', closeFind);
 
 // ------------------------------------------------------------------ inicio
 
+/** «Onda IRC 0.9.0», para Ayuda > Acerca de. */
+let appVersion = 'Onda IRC';
+
 async function start(): Promise<void> {
   const snap = await window.onda.invoke<Snapshot>('snapshot');
+  if (snap.version) appVersion = snap.version;
   st.settings = snap.settings;
   st.networks = snap.networks;
   applySettings();
@@ -2514,7 +2534,7 @@ async function start(): Promise<void> {
   const now = Date.now();
   for (const text of [
     'Te damos la bienvenida a Onda IRC.',
-    'Pulsa «Conectar» o escribe /server RogerNet para empezar. Con /help verás los comandos principales.',
+    'Pulsa «Conectar» o escribe /server RogerNet para empezar. En Ayuda > Primeros pasos tienes una guía y F1 enseña los atajos.',
     'Tus scripts de mIRC (.mrc) se gestionan desde «Scripts».',
   ]) welcome.lines.push({ time: now, kind: 'info', text });
   local.buffers.set(STATUS, welcome);

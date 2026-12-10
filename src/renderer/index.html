@@ -156,12 +156,6 @@
     <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
-  <dialog id="dlg-panel" aria-labelledby="panel-title" class="wide">
-    <h2 id="panel-title">Panel de control</h2>
-    <div id="panel-grid"></div>
-    <menu><button type="button" class="close">Cerrar</button></menu>
-  </dialog>
-
   <dialog id="dlg-away" aria-labelledby="away-title">
     <form method="dialog" id="away-form">
       <h2 id="away-title">Sistema de ausencia</h2>
@@ -178,14 +172,19 @@
     </form>
   </dialog>
 
-  <dialog id="dlg-fkeys" aria-labelledby="fkeys-title">
+  <dialog id="dlg-fkeys" aria-labelledby="fkeys-title" aria-describedby="fkeys-desc" class="wide">
     <form method="dialog" id="fkeys-form">
       <h2 id="fkeys-title">Teclas de función</h2>
-      <p class="hint">Comando que se ejecuta en la ventana activa al pulsar cada tecla. Por ejemplo: /join #general, /away, /me saluda.</p>
-      <div class="grid" id="fkeys-grid"></div>
+      <p class="hint" id="fkeys-desc">Comando que se ejecuta en la ventana activa al pulsar cada tecla, por ejemplo <code>/join #general</code> o <code>/me saluda</code>.
+        Variables: <code>$snick</code> los nicks seleccionados en la lista de usuarios (separados por comas), <code>$chan</code> el canal activo y <code>$me</code> tu nick.</p>
+      <div class="fkeys-wrap"><table class="fkeys-table" id="fkeys-grid" aria-labelledby="fkeys-title"></table></div>
+      <p id="fkeys-warn" class="hint warn" role="status" aria-live="polite"></p>
       <menu>
+        <button type="button" id="fkeys-template" aria-describedby="fkeys-template-hint">Plantilla de operador</button>
+        <span id="fkeys-template-hint" class="hint">F5 op, F7 quitar op, F8 voz, F9 quitar voz, Mayús+F5 expulsar, Mayús+F9 vetar y expulsar</span>
+        <span class="spacer"></span>
         <button type="button" class="close">Cancelar</button>
-        <button type="submit" class="primary">Guardar</button>
+        <button type="submit" value="ok" class="primary">Guardar</button>
       </menu>
     </form>
   </dialog>
@@ -271,11 +270,46 @@
     <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
-  <dialog id="dlg-settings" aria-labelledby="settings-title">
+  <dialog id="dlg-steps" aria-labelledby="steps-title" class="wide">
+    <h2 id="steps-title">Primeros pasos</h2>
+    <div class="help-body" tabindex="0" aria-labelledby="steps-title">
+      <ol class="steps">
+        <li><strong>Conectar a una red.</strong> Servidor &gt; Servidores… (<kbd>Alt+E</kbd>) y doble clic en una red, o escribe <code>/server RogerNet</code>. El botón de la barra conecta y desconecta; desconectar siempre pregunta.</li>
+        <li><strong>Entrar en un canal.</strong> Canal &gt; Entrar en un canal… (<kbd>Ctrl+J</kbd>) y escribe su nombre, o elige uno en Canal &gt; Lista de canales… (<kbd>Ctrl+Mayús+J</kbd>) con doble clic o Intro.</li>
+        <li><strong>Hablar.</strong> Escribe en la caja de abajo y pulsa Intro. Tab completa un nick a medio escribir; <kbd>Ctrl+B</kbd>, <kbd>Ctrl+K</kbd> y compañía dan formato y color.</li>
+        <li><strong>Conversación privada.</strong> Doble clic en un nick (en la lista o en la conversación), Intro sobre él en la lista, o Canal &gt; Conversación privada… (<kbd>Ctrl+P</kbd>).</li>
+        <li><strong>Hacer algo con alguien.</strong> Clic derecho en su nick (o <kbd>Mayús+F10</kbd> / tecla Menú): información, mencionar, ignorar y, si eres @, dar op o voz, expulsar y vetar.</li>
+        <li><strong>Ignorar a alguien.</strong> Clic derecho en su nick &gt; Ignorar. Para dejar de ignorarle, desmarca la misma casilla o ve a Herramientas &gt; Ignorados…</li>
+        <li><strong>Modos y tema del canal.</strong> Doble clic en la conversación del canal o <kbd>Ctrl+M</kbd>.</li>
+        <li><strong>Cambiar de ventana.</strong> Pestañas de abajo, <kbd>Ctrl+Tab</kbd>, <kbd>Ctrl+1</kbd>…<kbd>Ctrl+9</kbd> o <kbd>Ctrl+G</kbd> para buscarla por nombre. La × de cada pestaña la cierra.</li>
+        <li><strong>Todo con el teclado.</strong> <kbd>F10</kbd> o <kbd>Alt</kbd> llevan a la barra de menús, <kbd>F6</kbd> salta entre zonas y <kbd>F1</kbd> enseña todos los atajos.</li>
+      </ol>
+    </div>
+    <menu><button type="button" id="steps-keys">Atajos de teclado…</button><span class="spacer"></span><button type="button" class="close">Cerrar</button></menu>
+  </dialog>
+
+  <dialog id="dlg-commands" aria-labelledby="commands-title" class="wide">
+    <h2 id="commands-title">Comandos</h2>
+    <p class="hint">Se escriben en la caja de texto. Lo que va entre corchetes es opcional. Con <code>/help</code> verás un resumen en la ventana donde lo escribas.</p>
+    <div id="commands-list" class="help-body keys-list" tabindex="0" aria-label="Lista de comandos"></div>
+    <menu><button type="button" class="close">Cerrar</button></menu>
+  </dialog>
+
+  <dialog id="dlg-about" aria-labelledby="about-title" aria-describedby="about-text">
+    <h2 id="about-title">Acerca de Onda IRC</h2>
+    <p id="about-version" class="about-version"></p>
+    <p id="about-text">Cliente IRC de escritorio con las funciones clásicas de mIRC, scripts compatibles con mIRC y soporte para el IRC moderno (IRCv3, TLS, SASL). Hecho con Electron y TypeScript.</p>
+    <p class="hint">Solo se conecta a los servidores IRC que configuras y, en un DCC, directamente a la otra persona.</p>
+    <menu><span class="spacer"></span><button type="button" class="close">Cerrar</button></menu>
+  </dialog>
+
+  <dialog id="dlg-settings" aria-labelledby="settings-title" class="wide">
     <form method="dialog" id="settings-form">
       <h2 id="settings-title">Ajustes</h2>
+      <nav id="settings-more" class="settings-more" aria-label="Más ajustes"></nav>
+      <h3 class="settings-sub">Generales</h3>
       <div class="grid">
-        <label>Nick por defecto <input name="nick" required></label>
+        <label>Nick por defecto <input name="nick" required autofocus spellcheck="false"></label>
         <label>Nombre real <input name="realname"></label>
         <label>Mensaje al salir <input name="quitMessage"></label>
         <label>Motivo de expulsión por defecto <input name="kickReason" placeholder="sin motivo"></label>

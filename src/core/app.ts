@@ -12,6 +12,7 @@ import { IrcMessage, ircLower } from './irc/message';
 import { Logger } from './logs';
 import { describeNumeric } from './numerics';
 import { ServiceProfile, detectServices, presetById, serviceKey } from './services';
+import { helpLines } from './help';
 import { banMask, isMask, kickLines, modeLines, modesPerLine, parseModeChanges, parsePrefix, targetsPerCommand } from './chanops';
 import { NETWORK_CATALOG } from './network-catalog';
 import { DialogView, MenuEntry, MslContext, MslEngine, MslHost, newContext, wildMatch } from './msl/engine';
@@ -284,6 +285,7 @@ export class AppCore extends EventEmitter implements MslHost {
       dccs: [...this.dccs.values()].map((d) => d.info),
       windows: [...this.windows.values()],
       dialogs: [...this.engine.dialogs.values()],
+      version: this.version,
     };
   }
 
@@ -1406,13 +1408,7 @@ export class AppCore extends EventEmitter implements MslHost {
         return true;
       }
       case 'help':
-        for (const l of [
-          'Comandos principales: /server [-e] host[:puerto] · /join #canal · /part · /msg nick texto · /query nick · /me acción',
-          'Abreviaturas: /j join · /p part · /q query · /m msg · /w whois · /k kick · /t topic · /n names · /c clear · /s server · /a away · /l list · /ns y /cs (NickServ, ChanServ) · /id contraseña',
-          '/nick · /register contraseña · /ignore nick · /notify nick · /list · /topic · /kick · /op /deop /voice /devoice /ban · /mode · /whois · /away · /ctcp · /dcc send|chat · /quit',
-          'Canal: /channel (modos, tema y vetos) · /kb nick [motivo] (veta y expulsa) · /ban nick 2 (veta su máquina) · /ub (quita tu último veto) · /cycle (volver a entrar) · /netban nick [1d] [motivo] (IRCop)',
-          'Scripts mIRC: /load archivo.mrc · /unload archivo.mrc · // evalúa identificadores (p. ej. //echo -a $me)',
-        ]) this.line(sid, this.active.sid === sid ? this.active.buffer : STATUS, 'info', l);
+        for (const l of helpLines()) this.line(sid, this.active.sid === sid ? this.active.buffer : STATUS, 'info', l);
         return true;
     }
     return false;

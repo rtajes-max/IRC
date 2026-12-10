@@ -564,10 +564,33 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 18px 0
 .chan-row .u { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
 .chan-row .t { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-#panel-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 12px; }
-#panel-grid button { display: flex; flex-direction: column; align-items: center; gap: 9px; padding: 16px 8px 13px; border-radius: 14px; text-align: center; }
-#panel-grid button svg { width: 32px; height: 32px; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 1px 0 var(--shine)) drop-shadow(0 2px 2px var(--drop-soft)); }
-#panel-grid button span { font-size: 0.92em; }
+/* Portada de Ajustes (antes Panel de control): lo que tiene diálogo propio, en botones compactos. */
+.settings-more { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; margin: 4px 0 6px; }
+.settings-more button { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; text-align: left; }
+.settings-more button svg { width: 22px; height: 22px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.settings-more button span { font-size: 0.92em; }
+.settings-sub { margin: 14px 0 8px; font-size: 0.95em; color: var(--muted); font-weight: 600; }
+/* Teclas de función: tabla F / Mayús+F / Ctrl+F. */
+.fkeys-wrap { max-height: min(56vh, 520px); overflow: auto; margin-top: 8px; }
+.fkeys-table { width: 100%; border-collapse: collapse; }
+.fkeys-table th { text-align: left; color: var(--muted); font-weight: 600; font-size: 0.86em; padding: 3px 6px; }
+.fkeys-table th[scope=row] { color: var(--text); width: 3.5em; }
+.fkeys-table td { padding: 3px 6px; }
+.fkeys-table input { width: 100%; font-family: var(--mono); font-size: 12.5px; }
+.fkeys-table input.fkey-warn { border-style: dashed; }
+.fkey-blocked { color: var(--muted); font-size: 0.86em; }
+#fkeys-warn { color: var(--text); border-left: 3px solid var(--warn); padding-left: 8px; }
+#fkeys-warn:empty { display: none; }
+#dlg-fkeys menu { align-items: center; }
+#fkeys-template-hint { margin: 0; }
+#fkeys-template { white-space: nowrap; flex: none; }
+/* Ayuda: Primeros pasos, Comandos y Acerca de. */
+.help-body { max-height: min(62vh, 560px); overflow: auto; padding-right: 6px; }
+.steps { margin: 4px 0 0; padding-left: 1.4em; line-height: 1.5; }
+.steps li { margin: 0 0 8px; }
+.help-body kbd, .steps kbd { font: inherit; font-size: 0.92em; padding: 1px 6px; border: 1px solid var(--btn-edge); border-radius: 5px; background: var(--panel); }
+.cmd-table td:first-child code { white-space: pre-wrap; }
+.about-version { font-size: 1.05em; font-weight: 600; margin: 4px 0 10px; }
 
 /* Ventana «Servidores» */
 .servers { display: flex; gap: 16px; min-height: 420px; }

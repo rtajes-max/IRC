@@ -1,8 +1,10 @@
-/** Diálogos de la aplicación: conexión, ajustes, scripts, transferencias, panel de control, canales y registros. */
+/** Diálogos de la aplicación: conexión, ajustes (con su portada), scripts, transferencias, teclas de función, canales y registros. */
+import { COMMAND_HELP } from '../core/help';
 import { stripFormatting } from '../core/irc/formatting';
 import type { ChannelListEntry, DccInfo, NetworkConfig, ScriptInfo, Settings } from '../core/types';
 import { $, el } from './dom';
 import { fmtSize } from './format';
+import { FKEY_BLOCKED, FKEY_MODS, FKEY_NUMBERS, FKEY_WARN, OPERATOR_TEMPLATE, cleanFkeys, fkeyLabel, fkeyWarnings } from './fkeys';
 import { ChanSort, ChanSortKey, nextSort, normalizeChannels, pushRecent, visibleChannels } from './logic';
 import { MenuOptions, showMenu } from './menu';
 import { LOCAL, STATUS, dccs, getBuffer, send, sessions, st } from './state';
@@ -101,7 +103,8 @@ $('connect-form').addEventListener('submit', async () => {
 });
 
 // Ajustes
-$('btn-settings').addEventListener('click', () => {
+/** Ajustes: arriba, la portada con lo que tiene diálogo propio (ausencia, teclas, ignorados…); debajo, los ajustes generales. */
+export function openSettings(): void {
   const f = $<HTMLFormElement>('settings-form');
   for (const [k, v] of Object.entries(st.settings)) {
     const i = f.elements.namedItem(k) as HTMLInputElement | null;
@@ -110,7 +113,8 @@ $('btn-settings').addEventListener('click', () => {
     else i.value = String(v);
   }
   dialog('dlg-settings').showModal();
-});
+}
+$('btn-settings').addEventListener('click', () => openSettings());
 $('settings-form').addEventListener('submit', async () => {
   const f = new FormData($<HTMLFormElement>('settings-form'));
   const wantsNotif = f.has('notifications');
@@ -247,15 +251,14 @@ export function renderDcc(): void {
   }
 }
 
-// ----------------------------------------------------- panel de control
-const PANEL: [string, string, () => void][] = [
-  ['Ajustes generales', '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>', () => $('btn-settings').click()],
-  ['Redes y conexión', '<path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/>', () => $('btn-connect').click()],
+// ------------------------------------- portada de Ajustes (antes «Panel de control»)
+// Lo configurable que tiene su propio diálogo: se abre encima de Ajustes y, al cerrarlo, se vuelve aquí sin perder nada.
+const MORE_SETTINGS: [string, string, () => void][] = [
+  ['Servidores y redes', '<path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/>', () => $('btn-connect').click()],
   ['Sistema de ausencia', '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>', () => openAway()],
   ['Teclas de función', '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>', () => openFkeys()],
   ['Ignorados', '<circle cx="12" cy="12" r="8"/><path d="M6.5 6.5l11 11"/>', () => openIgnore()],
   ['Scripts', '<path d="M8 6l-5 6 5 6M16 6l5 6-5 6M13 4l-2 16"/>', () => void openScripts()],
-  ['Lista de canales', '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>', () => $('btn-list').click()],
   ['Transferencias de archivos', '<path d="M7 4v14M3 14l4 4 4-4M17 20V6M13 10l4-4 4 4"/>', () => openDcc()],
   ['Registros', '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11"/>', () => openLogs()],
 ];
@@ -264,20 +267,15 @@ function svgIcon(paths: string): SVGSVGElement {
   const doc = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`, 'image/svg+xml');
   return document.importNode(doc.documentElement, true) as unknown as SVGSVGElement;
 }
-export function openPanel(): void {
-  const grid = $('panel-grid');
-  grid.replaceChildren();
-  for (const [label, icon, open] of PANEL) {
+{
+  const grid = $('settings-more');
+  for (const [label, icon, open] of MORE_SETTINGS) {
     const b = el('button');
     b.type = 'button';
-    b.append(svgIcon(icon), el('span', '', label));
-    b.addEventListener('click', () => {
-      dialog('dlg-panel').close();
-      open();
-    });
+    b.append(svgIcon(icon), el('span', '', label + '…'));
+    b.addEventListener('click', () => open());
     grid.append(b);
   }
-  dialog('dlg-panel').showModal();
 }
 
 /** Ajustes del sistema de ausencia (mensaje, aviso automático, sufijo del nick). */
@@ -297,28 +295,65 @@ $('away-form').addEventListener('submit', () => {
   } satisfies Partial<Settings>);
 });
 
+/** Rejilla de teclas de función: F, Mayús+F y Ctrl+F; las reservadas salen como texto y F1/F6 avisan al rellenarlas. */
 export function openFkeys(): void {
-  const grid = $('fkeys-grid');
-  grid.replaceChildren();
-  for (let n = 1; n <= 12; n++) {
-    const label = el('label', '', `F${n}`);
-    const box = el('input');
-    box.name = `F${n}`;
-    box.value = st.settings.fkeys?.[`F${n}`] ?? '';
-    box.placeholder = n === 1 ? '/help' : '';
-    label.append(box);
-    grid.append(label);
+  const table = $('fkeys-grid');
+  table.replaceChildren();
+  const head = el('tr');
+  for (const t of ['Tecla', 'Sola', 'Con Mayús', 'Con Ctrl']) {
+    const th = el('th', '', t);
+    th.scope = 'col';
+    head.append(th);
   }
+  table.append(head);
+  for (const n of FKEY_NUMBERS) {
+    const tr = el('tr');
+    const th = el('th', '', `F${n}`);
+    th.scope = 'row';
+    tr.append(th);
+    for (const m of FKEY_MODS) {
+      const id = `${m.id}F${n}`;
+      const td = el('td');
+      if (FKEY_BLOCKED[id]) {
+        td.append(el('span', 'fkey-blocked', FKEY_BLOCKED[id]));
+        td.setAttribute('aria-label', `${fkeyLabel(id)}: ${FKEY_BLOCKED[id]}`);
+      } else {
+        const box = el('input');
+        box.name = id;
+        box.autocomplete = 'off';
+        box.spellcheck = false;
+        box.setAttribute('aria-label', fkeyLabel(id));
+        box.value = st.settings.fkeys?.[id] ?? '';
+        if (FKEY_WARN[id]) box.classList.add('fkey-warn');
+        td.append(box);
+      }
+      tr.append(td);
+    }
+    table.append(tr);
+  }
+  fkeysWarn();
   dialog('dlg-fkeys').showModal();
 }
-$('fkeys-form').addEventListener('submit', () => {
-  const f = new FormData($<HTMLFormElement>('fkeys-form'));
-  const fkeys: Record<string, string> = {};
-  for (let n = 1; n <= 12; n++) {
-    const v = String(f.get(`F${n}`) ?? '').trim();
-    if (v) fkeys[`F${n}`] = v;
+function fkeysValues(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const i of $('fkeys-grid').querySelectorAll<HTMLInputElement>('input')) out[i.name] = i.value;
+  return out;
+}
+function fkeysWarn(text?: string): void {
+  const warn = fkeyWarnings(fkeysValues());
+  $('fkeys-warn').textContent = [text, ...warn].filter(Boolean).join(' ');
+}
+$('fkeys-grid').addEventListener('input', () => fkeysWarn());
+$('fkeys-template').addEventListener('click', () => {
+  for (const [id, cmd] of Object.entries(OPERATOR_TEMPLATE)) {
+    const box = $('fkeys-grid').querySelector<HTMLInputElement>(`input[name="${id}"]`);
+    if (box) box.value = cmd;
   }
-  void window.onda.invoke('settings:update', { fkeys } satisfies Partial<Settings>);
+  const names = Object.keys(OPERATOR_TEMPLATE).map(fkeyLabel);
+  fkeysWarn(`Plantilla puesta en ${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}. Selecciona nicks en la lista y pulsa la tecla. Pulsa Guardar para quedártela.`);
+});
+$('fkeys-form').addEventListener('submit', () => {
+  void window.onda.invoke('settings:update', { fkeys: cleanFkeys(fkeysValues()) } satisfies Partial<Settings>);
 });
 
 function renderIgnore(): void {
@@ -704,4 +739,46 @@ export async function askJoin(sid: string, buffer: string): Promise<void> {
   const chans = v ? normalizeChannels(v[0]) : '';
   if (!chans) return;
   void window.onda.invoke('input', sid, buffer, `/join ${chans}${v![1] ? ' ' + v![1] : ''}`);
+}
+
+// ----------------------------------------------------- Ayuda (en diálogos: nunca se vuelca nada en el canal activo)
+
+export function openSteps(): void {
+  dialog('dlg-steps').showModal();
+}
+
+/** Ayuda > Comandos…: la misma lista que /help, en tablas por grupo. */
+export function openCommands(): void {
+  const box = $('commands-list');
+  if (!box.childElementCount) {
+    COMMAND_HELP.forEach((g, n) => {
+      const h = el('h3', '', g.title);
+      h.id = `cmd-sec-${n}`;
+      const table = el('table', 'keys-table cmd-table');
+      table.setAttribute('aria-labelledby', h.id);
+      const head = el('tr');
+      for (const t of ['Comando', 'Qué hace']) {
+        const th = el('th', '', t);
+        th.scope = 'col';
+        head.append(th);
+      }
+      table.append(head);
+      for (const c of g.commands) {
+        const tr = el('tr');
+        const td = el('td');
+        td.append(el('code', '', c.syntax));
+        const text = c.short?.length ? `${c.text} Abreviatura: ${c.short.map((x) => '/' + x).join(', ')}.` : c.text;
+        tr.append(td, el('td', '', text));
+        table.append(tr);
+      }
+      box.append(h, table);
+    });
+  }
+  dialog('dlg-commands').showModal();
+  box.scrollTop = 0;
+}
+
+export function openAbout(version: string): void {
+  $('about-version').textContent = version || 'Onda IRC';
+  dialog('dlg-about').showModal();
 }

@@ -198,6 +198,8 @@ export interface Snapshot {
   windows: string[];
   /** Diálogos de scripts abiertos. */
   dialogs: DialogView[];
+  /** «Onda IRC 0.9.0» (para Ayuda > Acerca de). */
+  version?: string;
 }
 
 export interface ScriptInfo {
