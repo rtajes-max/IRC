@@ -223,6 +223,34 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-services" class="wide">
+    <form id="svc-form" method="dialog">
+      <h2 id="svc-title">Servicios de la red</h2>
+      <p id="svc-detected" class="hint"></p>
+      <label class="svc-preset-label">Tipo de servicios <select id="svc-preset"></select></label>
+      <fieldset class="svc-bots">
+        <legend>Nombre de cada bot en esta red (vacío si no lo tiene)</legend>
+        <div class="svc-bots-grid">
+          <label>Nicks<input id="svc-bot-nick" autocomplete="off" spellcheck="false"></label>
+          <label>Canales<input id="svc-bot-chan" autocomplete="off" spellcheck="false"></label>
+          <label>Registro de canales<input id="svc-bot-reg" autocomplete="off" spellcheck="false"></label>
+          <label>Mensajes (memos)<input id="svc-bot-memo" autocomplete="off" spellcheck="false"></label>
+          <label>Operadores<input id="svc-bot-oper" autocomplete="off" spellcheck="false"></label>
+          <label>Máscaras (vhost)<input id="svc-bot-host" autocomplete="off" spellcheck="false"></label>
+        </div>
+      </fieldset>
+      <div class="svc-menus">
+        <label>Menú de un usuario del canal<textarea id="svc-user" spellcheck="false"></textarea></label>
+        <label>Menú del canal<textarea id="svc-channel" spellcheck="false"></textarea></label>
+        <label>Menú de la ventana del servidor<textarea id="svc-server" spellcheck="false"></textarea></label>
+      </div>
+      <p class="hint">Como los popups de mIRC: una línea <code>Etiqueta:comando</code>, <code>-</code> para separar y puntos al principio para submenús.
+        En los comandos: <code>$chanbot</code> <code>$nickbot</code> <code>$regbot</code> <code>$memobot</code> <code>$operbot</code> <code>$hostbot</code> (los bots de arriba),
+        <code>$chan</code>, <code>$nick</code>, <code>$me</code> y <code>$?="Pregunta"</code> para preguntar antes de enviar. Varios comandos, separados con <code> | </code>.</p>
+      <menu><button type="button" id="svc-reset">Volver a lo detectado</button><span class="spacer"></span><button value="cancel" class="close">Cancelar</button><button value="ok" class="primary">Guardar</button></menu>
+    </form>
+  </dialog>
+
   <dialog id="dlg-ask">
     <form method="dialog">
       <h2 id="ask-title"></h2>

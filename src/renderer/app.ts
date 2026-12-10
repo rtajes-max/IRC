@@ -8,6 +8,7 @@ import { MenuItem, hideMenu, inMenu, showMenu } from './menu';
 import { syncDialog } from './script-dialogs';
 import { openServers } from './servers';
 import { chanCentralEvent, openChanCentral, rememberTopic } from './chancentral';
+import { openServicesEditor, serviceItems, servicesLabel } from './services-ui';
 import { AskField, askFields, chanListError, chanListProgress, chanLists, dialog, editNetwork, listSid, loadScripts, openChanList, renderChanList, renderDcc } from './dialogs';
 import {
   BufferState, LOCAL, MAX_LINES, STATUS, activeBuffer, dccs, ensureSession, getBuffer, isActive, newBuffer, send, sessions, st,
@@ -503,17 +504,7 @@ async function nickMenu(x: number, y: number, nick: string, sid = st.active.sid,
         null,
         ['Vetos del canal…', () => openChanCentral(sid, chan)],
       ]],
-      ['Servicios (ChanServ)', [
-        ['Op', here(`/msg ChanServ OP ${chan} ${nick}`)],
-        ['Quitar op', here(`/msg ChanServ DEOP ${chan} ${nick}`)],
-        ['Voz', here(`/msg ChanServ VOICE ${chan} ${nick}`)],
-        ['Quitar voz', here(`/msg ChanServ DEVOICE ${chan} ${nick}`)],
-        null,
-        ['Expulsar', here(`/msg ChanServ KICK ${chan} ${nick}`)],
-        ['Vetar', here(`/msg ChanServ BAN ${chan} ${nick}`)],
-        ['Quitar veto', here(`/msg ChanServ UNBAN ${chan} ${nick}`)],
-        ['Expulsión automática (AKICK)…', ask(`Expulsión automática de ${nick} en ${chan}`, [{ label: 'Motivo', value: 'Vetado' }], ([r]) => runIn(sid, buffer, `/msg ChanServ AKICK ${chan} ADD ${nick} ${r}`))],
-      ]],
+      [servicesLabel(sid, 'user'), serviceItems(sid, 'user', { chan, nick }, (c) => runIn(sid, buffer, c))],
     );
   }
   items.push(
@@ -594,6 +585,7 @@ function windowActions(sid: string, b: BufferState): MenuItem[] {
   if (b.type === 'channel') {
     items.push(
       ['Modos y tema…', () => openChanCentral(sid, b.name)],
+      [servicesLabel(sid, 'channel'), serviceItems(sid, 'channel', { chan: b.name }, (c) => runIn(sid, b.name, c))],
       ['Entradas y salidas', joinPartItems(sid, b.name)],
       ['Ver quién hay (/names)', here(`/names ${b.name}`)],
       ['Volver a entrar', here(`/cycle ${b.name}`)],
@@ -612,6 +604,7 @@ function windowActions(sid: string, b: BufferState): MenuItem[] {
         ['Chat directo', () => window.onda.invoke('dcc:chat', sid, b.name)],
       ]],
       [isIgnored(b.name) ? 'Dejar de ignorar' : 'Ignorar', here(`/${isIgnored(b.name) ? 'unignore' : 'ignore'} ${b.name}`)],
+      [servicesLabel(sid, 'user'), serviceItems(sid, 'user', { nick: b.name }, (c) => runIn(sid, b.name, c))],
       null,
     );
   } else if (b.type === 'status' && sid !== LOCAL && s) {
@@ -622,6 +615,7 @@ function windowActions(sid: string, b: BufferState): MenuItem[] {
         ['Mensaje del día (MOTD)', here('/motd')],
         ['Entrar en un canal…', ask('Entrar en un canal', [{ label: 'Canal', value: '#' }], ([c]) => runIn(sid, b.name, `/join ${c}`))],
       ] as MenuItem[]) : []),
+      ...(on ? ([[servicesLabel(sid, 'server'), serviceItems(sid, 'server', {}, (c) => runIn(sid, b.name, c))]] as MenuItem[]) : []),
       ['Servidores…', () => openServers()],
       [on ? 'Desconectar' : 'Reconectar', here(on ? '/disconnect' : '/reconnect')],
       null,
@@ -1185,6 +1179,9 @@ function menuItems(name: string): MenuItem[] {
         ['Scripts…', click('btn-scripts')],
         ['Lista de canales…', click('btn-list')],
         ['Transferencias DCC…', click('btn-dcc')],
+        ...(st.active.sid !== LOCAL && sessions.has(st.active.sid)
+          ? ([[`Servicios de ${sessions.get(st.active.sid)!.info.name}…`, () => openServicesEditor(st.active.sid)]] as MenuItem[])
+          : []),
         ['Buscar en los registros…', click('btn-logs')],
         ['Buscar en esta ventana (Ctrl+F)', () => {
           $('find').hidden = false;

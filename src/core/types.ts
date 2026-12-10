@@ -1,3 +1,4 @@
+import type { ServiceProfile } from './services';
 /** Tipos compartidos entre el núcleo, el proceso principal y la interfaz. */
 import type { DialogView } from './msl/engine';
 
@@ -55,6 +56,8 @@ export interface Settings {
   joinParts: JoinPartMode;
   /** Excepciones por canal (clave «red|#canal» en minúsculas). */
   joinPartsByChannel: Record<string, JoinPartMode>;
+  /** Servicios personalizados por red (clave: nombre de la red en minúsculas). */
+  services: Record<string, ServiceProfile>;
   /** Comandos asignados a las teclas de función (F1…F12). */
   fkeys: Record<string, string>;
 }
@@ -98,6 +101,10 @@ export interface SessionInfo {
   /** Retardo con el servidor en segundos (-1 si no se conoce). */
   lag?: number;
   away?: boolean;
+  /** Perfil de servicios detectado para la red (anope, atheme, ergo, hispano…). */
+  services?: string;
+  /** Nombre de la red según el servidor (NETWORK), si lo da. */
+  network?: string;
 }
 
 export interface DccInfo {

@@ -11,6 +11,7 @@ import { stripFormatting } from './irc/formatting';
 import { IrcMessage, ircLower } from './irc/message';
 import { Logger } from './logs';
 import { describeNumeric } from './numerics';
+import { ServiceProfile, detectServices, presetById, serviceKey } from './services';
 import { NETWORK_CATALOG } from './network-catalog';
 import { DialogView, MenuEntry, MslContext, MslEngine, MslHost, newContext, wildMatch } from './msl/engine';
 import {
@@ -111,6 +112,7 @@ const DEFAULT_SETTINGS: Settings = {
   hiddenNetworks: [],
   joinParts: 'all',
   joinPartsByChannel: {},
+  services: {},
 };
 
 /** Abreviaturas de comandos: `/q nick` equivale a `/query nick`, `/ns texto` a `/msg NickServ texto`, etc. */
@@ -291,7 +293,18 @@ export class AppCore extends EventEmitter implements MslHost {
   }
 
   private sessionInfo(s: Session): SessionInfo {
-    return { sid: s.sid, name: s.cfg.name || s.cfg.host, state: s.state, nick: s.client.nick, lag: s.client.lag, away: !!s.away };
+    return {
+      sid: s.sid, name: s.cfg.name || s.cfg.host, state: s.state, nick: s.client.nick, lag: s.client.lag, away: !!s.away,
+      services: detectServices([s.cfg.name, s.client.isupport.NETWORK ?? '', s.cfg.host], s.client.serverVersion),
+      network: s.client.isupport.NETWORK,
+    };
+  }
+
+  /** Bots y menús de servicios de una conexión: los personalizados para la red o los del perfil detectado. */
+  serviceProfile(s: Session): ServiceProfile {
+    const custom = this.settings.services ?? {};
+    return custom[serviceKey(s.cfg.name || s.cfg.host)] ?? custom[serviceKey(s.client.isupport.NETWORK ?? '')]
+      ?? presetById(this.sessionInfo(s).services ?? 'anope');
   }
 
   setActive(sid: string, buffer: string): void {
@@ -612,6 +625,7 @@ export class AppCore extends EventEmitter implements MslHost {
         }
         return;
       }
+      if (msg.command === '004' || msg.command === '005') this.ui({ type: 'session', ...this.sessionInfo(s) });
       if ((msg.command === '376' || msg.command === '422') && this.settings.notify.length && c.isupport.MONITOR !== undefined) {
         c.send(`MONITOR + ${this.settings.notify.join(',')}`);
       }
@@ -956,7 +970,13 @@ export class AppCore extends EventEmitter implements MslHost {
 
   command(nameIn: string, argsIn: string, ctx: MslContext): boolean {
     // Abreviaturas de los comandos más usados (los alias de los scripts tienen prioridad sobre ellas).
-    const short = COMMAND_SHORTCUTS[nameIn];
+    let short = COMMAND_SHORTCUTS[nameIn];
+    // /ns, /cs e /id van a los bots de servicios de la red (NiCK y CHaN en IRC-Hispano, Q en QuakeNet…).
+    const sess = this.sessionOf(ctx);
+    if (short && sess && /NickServ|ChanServ/.test(short)) {
+      const bots = this.serviceProfile(sess).bots;
+      short = short.replace('NickServ', bots.nick || 'NickServ').replace('ChanServ', bots.chan || 'ChanServ');
+    }
     const name = short ? short.split(' ')[0] : nameIn;
     const args = short && short.includes(' ') ? `${short.slice(short.indexOf(' ') + 1)} ${argsIn}`.trim() : argsIn;
     const s = this.sessionOf(ctx);
@@ -1133,7 +1153,7 @@ export class AppCore extends EventEmitter implements MslHost {
         if (!online()) return fail('No estás conectado');
         if (!toks[0]) return fail('Uso: /register contraseña  (registra tu nick actual como cuenta en la red)');
         s!.pendingRegistration = { password: args, at: Date.now() };
-        s!.client.send(`PRIVMSG NickServ :REGISTER ${args}`);
+        s!.client.send(`PRIVMSG ${this.serviceProfile(s!).bots.nick || 'NickServ'} :REGISTER ${args}`);
         this.note(sid, STATUS, `Solicitando el registro de la cuenta ${s!.client.nick}…`);
         return true;
       }

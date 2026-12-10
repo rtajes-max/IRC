@@ -579,3 +579,18 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 18px 0
 #cc-other { margin: 6px 0 0; }
 .ask-fields label { display: block; margin-bottom: 10px; }
 .ask-fields input { display: block; width: 100%; margin-top: 4px; }
+
+/* ------------------------------------------------------------ Servicios de la red */
+.svc-preset-label { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+.svc-preset-label select { flex: 1; font-weight: 400; }
+.svc-bots { margin: 12px 0 0; padding: 8px 12px 10px; border: 1px solid var(--btn-edge); border-radius: var(--radius); }
+.svc-bots legend { padding: 0 6px; font-weight: 600; }
+.svc-bots-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px 14px; }
+.svc-bots-grid label { display: flex; flex-direction: column; gap: 2px; font-size: 0.9em; color: var(--muted); }
+.svc-bots-grid input { color: var(--text); font-family: var(--mono); }
+.svc-menus { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
+.svc-menus label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
+.svc-menus textarea { height: 210px; font-family: var(--mono); font-size: 0.82em; font-weight: 400; white-space: pre; resize: vertical; }
+@media (max-width: 760px) { .svc-menus { grid-template-columns: 1fr; } }
+#dlg-services menu .spacer { flex: 1; }
+#dlg-services menu { justify-content: flex-start; }

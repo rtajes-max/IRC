@@ -462,6 +462,7 @@ export function askFields(title: string, fields: AskField[]): Promise<string[] |
     const label = el('label', '', f.label);
     const input = el('input');
     input.value = f.value ?? '';
+    if (/contraseña|password/i.test(f.label)) input.type = 'password';
     label.append(input);
     box.append(label);
     return input;
