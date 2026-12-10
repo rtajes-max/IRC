@@ -27,12 +27,18 @@ export interface MenuOptions {
   label?: string;
   /** Menús de la barra: ← / → en la raíz pasan al menú vecino. */
   bar?: (dir: -1 | 1) => void;
+  /** Adónde va el foco al ejecutar un elemento, si no es el opener (barra de menús: a donde estaba antes). */
+  returnTo?: HTMLElement | null;
+  /** Se llama al cerrarse este menú (o al sustituirlo por otro). */
+  onClose?: () => void;
 }
 
 /** Submenús abiertos, del primero al último nivel. */
 let subs: HTMLElement[] = [];
 let opener: HTMLElement | null = null;
 let barNav: MenuOptions['bar'];
+let returnTo: HTMLElement | null = null;
+let onClose: (() => void) | undefined;
 let uid = 0;
 
 /** Retardos del ratón: abrir un submenú al pasar y cerrarlo al irse a otro elemento. */
@@ -60,8 +66,8 @@ function focusable(e: HTMLElement | null): e is HTMLElement {
 }
 
 /** Devuelve el foco a quien abrió el menú o, si ya no existe, a la caja de la ventana activa. */
-function restoreFocus(): void {
-  const target = focusable(opener) ? opener : document.querySelector<HTMLElement>('.win.active .input');
+function restoreFocus(to: HTMLElement | null = opener): void {
+  const target = focusable(to) ? to : focusable(opener) ? opener : document.querySelector<HTMLElement>('.win.active .input');
   target?.focus({ preventScroll: true });
 }
 
@@ -77,6 +83,13 @@ export function hideMenu(restore = false): void {
   barNav = undefined;
   clearTimeout(hover.timer);
   if (restore || lost) restoreFocus();
+  closed();
+}
+
+function closed(): void {
+  const fn = onClose;
+  onClose = undefined;
+  fn?.();
 }
 
 /** Primer elemento activo de un nivel (o el primero, si todos están en gris). */
@@ -246,8 +259,9 @@ function row(menu: HTMLElement, it: MenuItemObj, level: number): HTMLElement {
       void open(true);
       return;
     }
+    const to = returnTo;
     hideMenu();
-    restoreFocus(); // primero el foco, luego la acción: así un diálogo nativo lo devuelve al cerrarse
+    restoreFocus(to ?? opener); // primero el foco, luego la acción: así un diálogo nativo lo devuelve al cerrarse
     void it.run?.(e);
   };
   (b as HTMLElement & { activate?: typeof activate; open?: typeof open }).activate = activate;
@@ -384,6 +398,7 @@ function back(level: number): void {
 export function showMenu(x: number, y: number, list: MenuItem[], opts: MenuOptions = {}): void {
   const prev = document.activeElement as HTMLElement | null;
   const wasOpen = isOpen();
+  if (wasOpen) closed(); // el menú anterior se sustituye: avisa a quien lo abrió
   closeSubs(0);
   clearTimeout(hover.timer);
   const old = root();
@@ -393,6 +408,8 @@ export function showMenu(x: number, y: number, list: MenuItem[], opts: MenuOptio
   if (opts.opener !== undefined) opener = opts.opener;
   else if (!(wasOpen && prev && inMenu(prev))) opener = prev && prev !== document.body ? prev : null;
   barNav = opts.bar;
+  returnTo = opts.returnTo ?? null;
+  onClose = opts.onClose;
   menu.className = opts.byKeyboard ? 'kbd' : '';
   menu.setAttribute('role', 'menu');
   menu.tabIndex = -1;

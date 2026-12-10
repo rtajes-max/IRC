@@ -289,7 +289,7 @@ $('away-form').addEventListener('submit', () => {
   } satisfies Partial<Settings>);
 });
 
-function openFkeys(): void {
+export function openFkeys(): void {
   const grid = $('fkeys-grid');
   grid.replaceChildren();
   for (let n = 1; n <= 12; n++) {
@@ -329,7 +329,7 @@ function renderIgnore(): void {
     list.append(row);
   }
 }
-function openIgnore(): void {
+export function openIgnore(): void {
   renderIgnore();
   dialog('dlg-ignore').showModal();
 }
@@ -647,6 +647,13 @@ export function askFields(title: string, fields: AskField[], opts: { ok?: string
   return new Promise((resolve) => {
     dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok' ? inputs.map((i) => i.value.trim()) : null), { once: true });
   });
+}
+
+/** Confirmación (Desconectar, Salir…): Enter o el botón confirman, Esc o Cancelar no hacen nada. */
+export function confirmAsk(title: string, text: string, ok: string): Promise<boolean> {
+  const p = askFields(title, [], { ok, hint: text });
+  $('ask-ok').focus();
+  return p.then((v) => v !== null);
 }
 
 // ------------------------------------------------------------- entrar en un canal

@@ -199,6 +199,13 @@ body.status-top #statusbar { order: 15; }
 #menubar button { padding: 3px 10px; border-color: transparent; background: none; box-shadow: none; border-radius: 7px; }
 #menubar button:hover { border-color: var(--btn-edge); background: linear-gradient(var(--btn-top), var(--btn-bottom)); box-shadow: var(--raise); }
 #menubar button:active { box-shadow: var(--press); }
+/* Título con su menú abierto: el mismo resaltado sólido que los elementos de menú. */
+#menubar button.open, #menubar button.open:hover { border-color: var(--menu-hl-bg); background: var(--menu-hl-bg); color: var(--menu-hl-fg); box-shadow: none; }
+#menubar button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#menubar:focus-within u.mnemonic, body:has(#context-menu.kbd) #menubar u.mnemonic { text-decoration: underline; text-underline-offset: 2px; }
+@media (forced-colors: active) {
+  #menubar button.open { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+}
 
 #toolbar { display: flex; align-items: center; gap: 5px; padding: 5px 8px 8px; }
 #toolbar .tb { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 31px; padding: 0; border-radius: 10px; }
@@ -446,6 +453,15 @@ dialog {
 }
 dialog.wide { width: min(900px, 94vw); }
 dialog::backdrop { background: rgba(10, 14, 20, 0.5); }
+/* Ayuda > Atajos de teclado */
+.keys-list { max-height: min(62vh, 560px); overflow: auto; padding-right: 6px; }
+.keys-list h3 { margin: 14px 0 6px; font-size: 1em; }
+.keys-list h3:first-child { margin-top: 0; }
+.keys-table { width: 100%; border-collapse: collapse; }
+.keys-table th { text-align: left; color: var(--muted); font-weight: 600; font-size: 0.86em; padding: 2px 8px; }
+.keys-table td { padding: 4px 8px; border-top: 1px solid var(--border); vertical-align: top; }
+.keys-table td:first-child { width: 38%; white-space: nowrap; }
+.keys-table kbd { font: inherit; font-size: 0.92em; padding: 1px 6px; border: 1px solid var(--btn-edge); border-radius: 5px; background: var(--panel); }
 dialog h2 { margin: 0 0 14px; font-size: 1.15em; text-shadow: 0 1px 0 var(--shine); }
 dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 18px 0 0; padding: 0 0 3px; }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }

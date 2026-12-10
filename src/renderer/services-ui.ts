@@ -27,6 +27,12 @@ export function servicesLabel(sid: string, which: 'user' | 'channel' | 'server')
   return bot ? `Servicios (${bot})` : 'Servicios';
 }
 
+/** Bot que atiende un menú de servicios en esta red (NickServ, ChanServ, CHaN…), o '' si no hay. */
+export function serviceBot(sid: string, which: 'user' | 'channel' | 'server'): string {
+  const b = profileFor(sid).bots;
+  return (which === 'server' ? b.nick || b.chan : b.chan || b.nick) ?? '';
+}
+
 /**
  * Elementos de menú de servicios para un usuario, un canal o la ventana del servidor. `run` envía cada
  * comando a la ventana. Al final, un acceso para personalizar el menú de esta red.

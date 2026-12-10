@@ -8,14 +8,14 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <nav id="menubar" aria-label="Menú principal">
-    <button type="button" data-menu="archivo">Archivo</button>
-    <button type="button" data-menu="ver">Ver</button>
-    <button type="button" data-menu="canal">Canal</button>
-    <button type="button" data-menu="herramientas">Herramientas</button>
-    <button type="button" data-menu="ventana">Ventana</button>
-    <button type="button" data-menu="ayuda">Ayuda</button>
-  </nav>
+  <div id="menubar" role="menubar" aria-label="Menú principal">
+    <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="0" data-menu="servidor" data-key="s"><u class="mnemonic">S</u>ervidor</button>
+    <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="-1" data-menu="canal" data-key="c"><u class="mnemonic">C</u>anal</button>
+    <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="-1" data-menu="ver" data-key="v"><u class="mnemonic">V</u>er</button>
+    <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="-1" data-menu="herramientas" data-key="h"><u class="mnemonic">H</u>erramientas</button>
+    <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="-1" data-menu="ventana" data-key="n">Ve<u class="mnemonic">n</u>tana</button>
+    <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="-1" data-menu="ayuda" data-key="y">A<u class="mnemonic">y</u>uda</button>
+  </div>
   <header id="toolbar">
     <button id="btn-connect" type="button" class="tb" title="Servidores (conectar)" aria-label="Conectar a un servidor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/></svg></button>
     <button id="btn-disconnect" type="button" class="tb" title="Desconectar" aria-label="Desconectar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4M4 4l16 16"/></svg></button>
@@ -259,6 +259,12 @@
       <p id="ask-hint" class="hint" hidden></p>
       <menu><button type="button" value="cancel" class="close">Cancelar</button><button type="submit" value="ok" id="ask-ok" class="primary">Aceptar</button></menu>
     </form>
+  </dialog>
+
+  <dialog id="dlg-keys" aria-labelledby="keys-title" class="wide">
+    <h2 id="keys-title">Atajos de teclado</h2>
+    <div id="keys-list" class="keys-list" tabindex="0" aria-label="Lista de atajos"></div>
+    <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
   <dialog id="dlg-settings" aria-labelledby="settings-title">

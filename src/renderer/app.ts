@@ -8,14 +8,17 @@ import { MenuItem, MenuOptions, hideMenu, inMenu, literal, menuFrom, showMenu } 
 import { syncDialog } from './script-dialogs';
 import { openServers } from './servers';
 import { chanCentralEvent, openChanCentral, rememberTopic } from './chancentral';
-import { openServicesEditor, serviceItems, servicesLabel } from './services-ui';
+import { openServicesEditor, profileFor, serviceBot, serviceItems, servicesLabel } from './services-ui';
 import {
-  AskField, askFields, askJoin, chanListError, chanListProgress, chanLists, dialog, editNetwork, listSid, loadScripts, msSinceDialogClose, openChanList,
-  rememberChannel, renderChanList, renderDcc,
+  AskField, askFields, askJoin, chanListError, chanListProgress, chanLists, confirmAsk, dialog, editNetwork, listSid, loadScripts, msSinceDialogClose,
+  openChanList, openFkeys, openIgnore, rememberChannel, renderChanList, renderDcc,
 } from './dialogs';
 import { COLOR_NAMES, HistoryCursor, formatCode, historyStep, inputIgnores, shouldComplete, withMention } from './logic';
+import { fold } from './menu-model';
+import { BarContext, BarMenu, barMenu } from './menubar';
+import { SHORTCUTS, findShortcut, isAltGr, nextWithActivity, zoomStep } from './shortcuts';
 import {
-  BufferState, LOCAL, MAX_LINES, STATUS, activeBuffer, dccs, ensureSession, getBuffer, isActive, newBuffer, send, sessions, st,
+  BufferState, LOCAL, MAX_LINES, SessionState, STATUS, activeBuffer, dccs, ensureSession, getBuffer, isActive, newBuffer, send, sessions, st,
 } from './state';
 
 /** Líneas enviadas, de la más reciente a la más antigua (comunes a todas las ventanas). */
@@ -810,10 +813,10 @@ function onUi(ev: UiEvent): void {
   switch (ev.type) {
     case 'session': {
       const before = sessions.get(ev.sid)?.info;
-      ensureSession({ sid: ev.sid, name: ev.name, state: ev.state, nick: ev.nick, lag: ev.lag, away: ev.away });
+      ensureSession({ sid: ev.sid, name: ev.name, state: ev.state, nick: ev.nick, lag: ev.lag, away: ev.away, services: ev.services, network: ev.network });
       renderStatus();
       // Un cambio que solo afecta al lag no necesita redibujar nada más.
-      if (before && before.state === ev.state && before.nick === ev.nick && before.name === ev.name) break;
+      if (before && before.state === ev.state && before.nick === ev.nick && before.name === ev.name && before.network === ev.network) break;
       renderTree();
       for (const w of wins.values()) if (w.sid === ev.sid) renderHeader(w);
       break;
@@ -1175,17 +1178,25 @@ document.addEventListener('contextmenu', (e) => {
 document.addEventListener('click', (e) => {
   if (!$('context-menu').hidden && !inMenu(e.target)) hideMenu();
 });
+// Atajos globales (tabla SHORTCUTS) y teclas de función del usuario.
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('context-menu').hidden) hideMenu(true);
-  // Alt+flechas: cambiar de ventana
-  if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-    e.preventDefault();
-    const all: { sid: string; buffer: string }[] = [];
-    for (const s of sessions.values()) for (const b of s.buffers.values()) all.push({ sid: s.info.sid, buffer: b.name });
-    const i = all.findIndex((x) => isActive(x.sid, x.buffer));
-    const next = all[(i + (e.key === 'ArrowDown' ? 1 : -1) + all.length) % all.length];
-    if (next) activate(next.sid, next.buffer);
+  if (e.defaultPrevented || !$('context-menu').hidden || inMenu(e.target)) return;
+  const modal = !!document.querySelector('dialog[open]');
+  const altGraph = e.getModifierState?.('AltGraph');
+  // Teclas de función asignadas (F1 y F6 también, con aviso en su diálogo); F10 y Mayús+F10 nunca.
+  if (!modal && /^F([1-9]|1[0-2])$/.test(e.key) && e.key !== 'F10' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    const cmd = st.settings.fkeys?.[e.shiftKey ? 'S' + e.key : e.key];
+    if (cmd) {
+      e.preventDefault();
+      send(cmd);
+      return;
+    }
   }
+  const sc = findShortcut({ key: e.key, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey, altGraph });
+  if (!sc || (modal && !sc.always)) return;
+  e.preventDefault();
+  runAction(sc.id, undefined, e);
 });
 
 // Barra de menús y opciones de «Ver» (se recuerdan en este equipo)
@@ -1263,10 +1274,12 @@ function nickDialog(): void {
 }
 
 function awayDialog(): void {
-  const { sid, buffer } = st.active;
+  const s = netTarget();
+  const sid = s?.info.sid ?? st.active.sid;
+  const buffer = sid === st.active.sid ? st.active.buffer : STATUS;
   void askFields('Ausente', [{ label: 'Mensaje de ausencia', value: st.settings.awayMessage || 'Ausente' }], {
     ok: 'Marcarme ausente',
-    hint: 'Quien te escriba verá este mensaje. Para volver: Canal > Volver o /back.',
+    hint: 'Quien te escriba verá este mensaje. Para volver: Servidor > Ausente o Ctrl+Mayús+A.',
   }).then((v) => v && runIn(sid, buffer, `/away ${v[0] || 'Ausente'}`));
 }
 
@@ -1289,174 +1302,525 @@ async function editTopic(): Promise<void> {
   t.select();
 }
 
-function menuItems(name: string): MenuItem[] {
-  const toggle = (k: 'tree' | 'nicks' | 'switchbar' | 'toolbar' | 'statusbar', label: string): MenuItem => ({
-    label, checked: view[k], run: () => {
-      view[k] = !view[k];
-      applyView();
-    },
+// ------------------------------------------------- orden de las ventanas (barra de pestañas, Ctrl+1…9, Ventana)
+
+const TYPE_ORDER: BufferType[] = ['status', 'channel', 'query', 'dcc', 'custom'];
+
+/** Ventanas en el orden de la barra de pestañas: por red, y dentro de ella estado, canales, privados… */
+function orderedWindows(): { sid: string; b: BufferState }[] {
+  const out: { sid: string; b: BufferState }[] = [];
+  for (const s of sessions.values()) {
+    const list = [...s.buffers.values()].sort((a, b) => TYPE_ORDER.indexOf(a.type) - TYPE_ORDER.indexOf(b.type) || a.name.localeCompare(b.name));
+    for (const b of list) out.push({ sid: s.info.sid, b });
+  }
+  return out;
+}
+
+function windowTitle(sid: string, b: BufferState): string {
+  if (b.type !== 'status') return b.name;
+  return sid === LOCAL ? 'Consola' : sessions.get(sid)?.info.name ?? b.name;
+}
+
+function cycleWindow(dir: 1 | -1): void {
+  const all = orderedWindows();
+  const i = all.findIndex((x) => isActive(x.sid, x.b.name));
+  const next = all[(i + dir + all.length) % all.length];
+  if (next) activate(next.sid, next.b.name);
+}
+
+function goWindow(n: number): void {
+  const w = orderedWindows()[n];
+  if (w) activate(w.sid, w.b.name);
+}
+
+function nextActiveWindow(): void {
+  const all = orderedWindows();
+  const i = nextWithActivity(all.map((x) => x.b), all.findIndex((x) => isActive(x.sid, x.b.name)));
+  if (i >= 0) activate(all[i].sid, all[i].b.name);
+}
+
+/** «Ir a…» (Ctrl+G): elegir una ventana por su nombre. */
+function gotoDialog(): void {
+  const all = orderedWindows();
+  const names = [...new Set(all.map((x) => windowTitle(x.sid, x.b)))];
+  void askFields('Ir a una ventana', [{ label: 'Nombre de la ventana', required: true, options: names }], { ok: 'Ir' }).then((v) => {
+    const q = v?.[0].toLowerCase();
+    if (!q) return;
+    const title = (x: { sid: string; b: BufferState }) => windowTitle(x.sid, x.b).toLowerCase();
+    const hit = all.find((x) => title(x) === q) ?? all.find((x) => title(x).startsWith(q)) ?? all.find((x) => title(x).includes(q));
+    if (hit) activate(hit.sid, hit.b.name);
   });
-  const click = (id: string) => () => $(id).click();
-  switch (name) {
-    case 'archivo':
-      return [
-        ['Servidores…', () => openServers()],
-        ['Conectar a mano…', () => editNetwork({ name: '', host: '', port: 6697, tls: true, nick: st.settings.nick })],
-        ['Desconectar', () => send('/disconnect')],
-        ['Reconectar', () => send('/reconnect')],
-        null,
-        ['Cerrar ventana', () => st.active.sid !== LOCAL || st.active.buffer.startsWith('@') ? window.onda.invoke('closeBuffer', st.active.sid, st.active.buffer) : undefined],
-        ['Salir', () => window.close()],
-      ];
-    case 'ver':
-      return [
-        toggle('toolbar', 'Barra de botones'),
-        toggle('switchbar', 'Barra de ventanas'),
-        toggle('statusbar', 'Barra de estado'),
-        toggle('tree', 'Árbol de redes'),
-        toggle('nicks', 'Lista de nicks'),
-        null,
-        { label: 'Barra de ventanas en…', header: true },
-        ...(['top', 'bottom', 'left', 'right'] as const).map((pos): MenuItem => ({
-          label: { top: 'Arriba', bottom: 'Abajo', left: 'Izquierda', right: 'Derecha' }[pos],
-          radio: true, checked: view.switchPos === pos, group: 'Barra de ventanas en…',
-          run: () => {
-            view.switchPos = pos;
-            view.switchbar = true;
-            applyView();
-          },
-        })),
-        { label: 'Barra de estado en…', header: true },
-        ...(['top', 'bottom'] as const).map((pos): MenuItem => ({
-          label: { top: 'Arriba', bottom: 'Abajo' }[pos],
-          radio: true, checked: view.statusPos === pos, group: 'Barra de estado en…',
-          run: () => {
-            view.statusPos = pos;
-            view.statusbar = true;
-            applyView();
-          },
-        })),
-        null,
-        { label: 'Mostrar la hora', checked: !!st.settings.showTimestamps, run: () => window.onda.invoke('settings:update', { showTimestamps: !st.settings.showTimestamps }) },
-        null,
-        { label: 'Entradas y salidas en los canales', header: true },
-        ...JOIN_PART_MODES.map((m): MenuItem => ({
-          label: JOIN_PART_LABELS[m], radio: true, checked: (st.settings.joinParts ?? 'all') === m, group: 'Entradas y salidas en los canales',
-          run: () => window.onda.invoke('settings:update', { joinParts: m }),
-        })),
-        null,
-        ...(['classic', 'dark', 'light'] as const).map((t): MenuItem => ({
-          label: { classic: 'Tema clásico', dark: 'Tema oscuro', light: 'Tema claro' }[t], radio: true, checked: st.settings.theme === t, group: 'Tema',
-          run: () => window.onda.invoke('settings:update', { theme: t }),
-        })),
-        null,
-        {
-          label: 'Texto compacto (estilo IRC)', checked: st.settings.layout === 'classic',
-          run: () => window.onda.invoke('settings:update', { layout: st.settings.layout === 'classic' ? 'modern' : 'classic' }),
-        },
-      ];
-    case 'herramientas':
-      return [
-        ['Scripts…', click('btn-scripts')],
-        ['Lista de canales…', click('btn-list')],
-        ['Transferencias DCC…', click('btn-dcc')],
-        ...(st.active.sid !== LOCAL && sessions.has(st.active.sid)
-          ? ([[`Servicios de ${literal(sessions.get(st.active.sid)!.info.name)}…`, () => openServicesEditor(st.active.sid)]] as MenuItem[])
-          : []),
-        ['Buscar en los registros…', click('btn-logs')],
-        { label: 'Buscar en esta ventana', key: 'Ctrl+F', run: () => {
-          $('find').hidden = false;
-          $('find-input').focus();
-        } },
-        null,
-        ['Panel de control…', click('btn-panel')],
-        ['Ajustes…', click('btn-settings')],
-      ];
-    case 'canal':
-      return [
-        ['Entrar en un canal…', () => joinDialog()],
-        ['Lista de canales…', click('btn-list')],
-        null,
-        ['Salir de este canal', () => send('/part')],
-        ['Modos y tema del canal…', () => {
-          const b = activeBuffer();
-          if (b?.type === 'channel') openChanCentral(st.active.sid, b.name);
-          else send('/channel');
-        }],
-        ['Cambiar el tema…', () => editTopic()],
-        ['Ver quién hay (/names)', () => send('/names')],
-        null,
-        ['Conversación privada…', () => queryDialog()],
-        ['Ausente…', () => awayDialog()],
-        ['Volver (quitar ausencia)', () => send('/back')],
-        ['Cambiar de nick…', () => nickDialog()],
-        ['Registrar mi nick…', () => registerDialog()],
-      ];
-    case 'ventana': {
-      const maxed = desktop.classList.contains('maxed');
-      const out: MenuItem[] = [
-        ['Cascada', () => arrange('cascade')],
-        ['Mosaico', () => arrange('grid')],
-        ['Mosaico en columnas', () => arrange('columns')],
-        ['Mosaico en filas', () => arrange('rows')],
-        [maxed ? 'Restaurar' : 'Maximizar', () => setMaxed(!maxed)],
-        ['Minimizar todas', () => {
-          for (const w of [...wins.values()]) {
-            rememberWin(w);
-            w.root.classList.add('min');
-          }
-          renderTree();
-        }],
-        null,
-      ];
-      for (const s of sessions.values()) {
-        out.push({ label: literal(s.info.name), header: true, group: `ventanas-${s.info.sid}` });
-        for (const b of s.buffers.values()) {
-          out.push({
-            label: literal(b.type === 'status' ? (s.info.sid === LOCAL ? 'Consola' : 'Estado') : b.name),
-            radio: true, checked: isActive(s.info.sid, b.name), group: `ventanas-${s.info.sid}`,
-            hint: b.unread ? `${b.unread} sin leer` : undefined,
-            run: () => activate(s.info.sid, b.name),
-          });
-        }
-      }
-      return out;
-    }
-    default:
-      return [
-        ['Comandos (/help)', () => send('/help')],
-        ['Acerca de Onda IRC', () => send('/echo -a Onda IRC · cliente IRC con scripting compatible con mIRC')],
-      ];
+}
+
+// ------------------------------------------------- red sobre la que actúan Servidor y los atajos
+
+/** Red de la ventana activa o, desde la consola, la primera conectada (o la primera que haya). */
+function netTarget(): SessionState | undefined {
+  const own = sessions.get(st.active.sid);
+  if (own && own.info.sid !== LOCAL) return own;
+  const real = [...sessions.values()].filter((x) => x.info.sid !== LOCAL);
+  return real.find((x) => x.info.state === 'connected') ?? real[0];
+}
+
+const netName = (s: SessionState) => s.info.network || s.info.name;
+
+/** Desconectar siempre pide confirmación (con lo que se pierde: los canales abiertos). */
+async function disconnectNet(s: SessionState | undefined = netTarget()): Promise<void> {
+  if (!s || s.info.state === 'disconnected') return;
+  const chans = [...s.buffers.values()].filter((b) => b.type === 'channel').length;
+  const ok = await confirmAsk(`Desconectar de ${netName(s)}`, `${chans ? `Saldrás de ${chans === 1 ? 'un canal' : `${chans} canales`}. ` : ''}Podrás volver con Servidor > Conectar.`, 'Desconectar');
+  if (ok) runIn(s.info.sid, STATUS, '/disconnect');
+}
+
+async function quitApp(): Promise<void> {
+  const live = [...sessions.values()].filter((x) => x.info.sid !== LOCAL && x.info.state !== 'disconnected');
+  if (live.length) {
+    const what = live.length === 1 ? `Se cerrará la conexión con ${netName(live[0])}.` : `Se cerrarán ${live.length} conexiones.`;
+    if (!(await confirmAsk('Salir de Onda', what, 'Salir'))) return;
+  }
+  window.close();
+}
+
+function toggleAway(): void {
+  const s = netTarget();
+  if (!s || s.info.state !== 'connected') return send('/away'); // explica que no hay conexión
+  if (s.info.away) runIn(s.info.sid, sessions.get(st.active.sid) === s ? st.active.buffer : STATUS, '/back');
+  else awayDialog();
+}
+
+function closeActive(): void {
+  const b = activeBuffer();
+  if (b) closeTab(st.active.sid, b);
+}
+
+async function zoom(dir: -1 | 0 | 1): Promise<void> {
+  const cur = await window.onda.invoke<number>('zoom');
+  const next = zoomStep(cur || 1, dir);
+  await window.onda.invoke('zoom', next);
+  try {
+    localStorage.setItem('onda.zoom', String(next));
+  } catch {
+    /* almacenamiento no disponible */
   }
 }
-const barButtons = () => [...document.querySelectorAll<HTMLButtonElement>('#menubar button[data-menu]')];
+
+function inviteDialog(): void {
+  const b = activeBuffer();
+  if (b?.type !== 'channel') return;
+  const { sid } = st.active;
+  const s = sessions.get(sid);
+  const here = new Set(b.nicks.map((n) => key(n.nick)));
+  const known = [...(s?.buffers.values() ?? [])].filter((x) => x.type === 'query' && !here.has(key(x.name))).map((x) => x.name);
+  void askFields(`Invitar a alguien a ${b.name}`, [{ label: 'Nick', required: true, options: known }], { ok: 'Invitar' }).then((v) => {
+    const nick = v?.[0].split(/\s+/)[0];
+    if (nick) runIn(sid, b.name, `/invite ${nick} ${b.name}`);
+  });
+}
+
+function openFind(): void {
+  $('find').hidden = false;
+  $('find-input').focus();
+}
+
+// ------------------------------------------------- acciones (las usan la barra de menús y los atajos)
+
+const ACTIONS: Record<string, (arg?: string, e?: MouseEvent | KeyboardEvent) => unknown> = {
+  // Servidor
+  servers: () => openServers(),
+  connect: () => {
+    const s = netTarget();
+    if (s) runIn(s.info.sid, STATUS, '/reconnect');
+  },
+  disconnect: () => disconnectNet(),
+  reconnect: () => {
+    const s = netTarget();
+    if (s) runIn(s.info.sid, STATUS, '/reconnect');
+  },
+  connectOther: () => editNetwork({ name: '', host: '', port: 6697, tls: true, nick: st.settings.nick }),
+  nick: () => nickDialog(),
+  away: () => toggleAway(),
+  quit: () => quitApp(),
+  // Canal
+  join: () => joinDialog(),
+  chanList: () => $('btn-list').click(),
+  query: () => queryDialog(),
+  chanCentral: () => {
+    const b = activeBuffer();
+    if (b?.type === 'channel') void openChanCentral(st.active.sid, b.name);
+  },
+  topic: () => editTopic(),
+  banList: async () => {
+    const b = activeBuffer();
+    if (b?.type !== 'channel') return;
+    await openChanCentral(st.active.sid, b.name);
+    $('cc-tabs').querySelector<HTMLElement>('.cc-tab')?.focus();
+  },
+  invite: () => inviteDialog(),
+  chanJoinParts: (m) => {
+    const b = activeBuffer();
+    if (b?.type !== 'channel') return;
+    setChannelJoinParts(st.active.sid, b.name, (m || null) as JoinPartMode | null);
+    renderLog();
+  },
+  cycle: () => {
+    const b = activeBuffer();
+    if (b?.type === 'channel') runIn(st.active.sid, b.name, `/cycle ${b.name}`);
+  },
+  closeWin: () => closeActive(),
+  clear: () => {
+    if (activeBuffer()) send('/clear');
+  },
+  // Ver
+  theme: (t) => window.onda.invoke('settings:update', { theme: t }),
+  compact: () => window.onda.invoke('settings:update', { layout: st.settings.layout === 'classic' ? 'modern' : 'classic' }),
+  timestamps: () => window.onda.invoke('settings:update', { showTimestamps: !st.settings.showTimestamps }),
+  joinParts: (m) => window.onda.invoke('settings:update', { joinParts: m }),
+  zoomIn: () => zoom(1),
+  zoomOut: () => zoom(-1),
+  zoomReset: () => zoom(0),
+  toggleView: (k) => {
+    const name = k as 'tree' | 'nicks' | 'switchbar' | 'toolbar' | 'statusbar';
+    view[name] = !view[name];
+    applyView();
+  },
+  switchPos: (pos) => {
+    view.switchPos = pos as Edge;
+    view.switchbar = true;
+    applyView();
+  },
+  statusPos: (pos) => {
+    view.statusPos = pos as 'top' | 'bottom';
+    view.statusbar = true;
+    applyView();
+  },
+  // Herramientas
+  find: () => openFind(),
+  logs: () => $('btn-logs').click(),
+  dcc: () => $('btn-dcc').click(),
+  ignore: () => openIgnore(),
+  fkeys: () => openFkeys(),
+  scripts: () => $('btn-scripts').click(),
+  servicesEditor: () => {
+    const s = netTarget();
+    if (s) openServicesEditor(s.info.sid);
+  },
+  panel: () => $('btn-panel').click(),
+  settings: () => $('btn-settings').click(),
+  // Ventana
+  nextWin: () => cycleWindow(1),
+  prevWin: () => cycleWindow(-1),
+  nextActive: () => nextActiveWindow(),
+  goto: () => gotoDialog(),
+  goWin: (n) => goWindow(Number(n)),
+  ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`win${n}`, () => goWindow(n - 1)])),
+  arrange: (mode) => arrange(mode as 'cascade' | 'grid' | 'columns' | 'rows'),
+  minimizeAll: () => {
+    for (const w of [...wins.values()]) {
+      rememberWin(w);
+      w.root.classList.add('min');
+    }
+    renderTree();
+  },
+  maximize: () => setMaxed(!desktop.classList.contains('maxed')),
+  zoneNext: () => moveZone(1),
+  zonePrev: () => moveZone(-1),
+  // Ayuda
+  help: () => openKeysHelp(),
+  commands: () => send('/help'),
+  about: () => send('/echo -a Onda IRC · cliente IRC con scripting compatible con mIRC'),
+};
+
+function runAction(id: string, arg?: string, e?: MouseEvent | KeyboardEvent): void {
+  void ACTIONS[id]?.(arg, e);
+}
+
+/** Estado que necesitan los menús de la barra. */
+function barContext(): BarContext {
+  const s = netTarget();
+  const b = activeBuffer();
+  const chan = b?.type === 'channel' ? b : undefined;
+  const sid = st.active.sid;
+  const accountBot = s ? serviceBot(s.info.sid, 'server') : '';
+  const chanBot = chan ? serviceBot(sid, 'channel') : '';
+  return {
+    run: runAction,
+    net: s ? {
+      name: netName(s),
+      state: s.info.state === 'local' ? 'disconnected' : s.info.state,
+      away: !!s.info.away,
+      account: s.info.state === 'connected' && profileFor(s.info.sid).server.trim() && accountBot
+        ? { bot: accountBot, items: () => serviceItems(s.info.sid, 'server', {}, (c) => runIn(s.info.sid, STATUS, c)) }
+        : undefined,
+    } : undefined,
+    chan: chan ? {
+      name: chan.name,
+      joinParts: st.settings.joinPartsByChannel?.[chanKey(sid, chan.name)] ?? null,
+      services: profileFor(sid).channel.trim() && chanBot
+        ? { bot: chanBot, items: () => serviceItems(sid, 'channel', { chan: chan.name }, (c) => runIn(sid, chan.name, c)) }
+        : undefined,
+    } : undefined,
+    active: { kind: !b || (sid === LOCAL && b.type === 'status') ? 'console' : b.type, name: b?.name ?? '' },
+    theme: st.settings.theme,
+    compact: st.settings.layout === 'classic',
+    showTimestamps: !!st.settings.showTimestamps,
+    joinParts: st.settings.joinParts ?? 'all',
+    view: { ...view },
+    maxed: desktop.classList.contains('maxed'),
+    windows: orderedWindows().map(({ sid: wsid, b: wb }) => ({
+      sid: wsid, buffer: wb.name, label: windowTitle(wsid, wb),
+      network: wsid === LOCAL ? 'Onda' : netName(sessions.get(wsid)!),
+      active: isActive(wsid, wb.name), unread: wb.unread, highlight: wb.highlight,
+    })),
+    servicesNet: s ? netName(s) : undefined,
+    dccCount: [...dccs.values()].filter((d) => d.status === 'active' || d.status === 'offered' || d.status === 'waiting').length,
+  };
+}
+
+// ------------------------------------------------- barra de menús (role=menubar)
+
+const barButtons = () => [...document.querySelectorAll<HTMLButtonElement>('#menubar [data-menu]')];
+/** Título cuyo menú está abierto. */
+let barOpen: HTMLButtonElement | null = null;
+/** Dónde estaba el foco antes de entrar en la barra (vuelve ahí al salir o al ejecutar algo). */
+let barReturn: HTMLElement | null = null;
+const inBar = (t: EventTarget | null) => t instanceof Node && $('menubar').contains(t);
+const menuOpen = () => !$('context-menu').hidden;
+const modalOpen = () => !!document.querySelector('dialog[open]');
+
+function rememberReturn(): void {
+  const a = document.activeElement as HTMLElement | null;
+  if (a && a !== document.body && !inBar(a) && !inMenu(a)) barReturn = a;
+}
+
+function setBarTab(btn: HTMLButtonElement): void {
+  for (const b of barButtons()) b.tabIndex = b === btn ? 0 : -1;
+}
+
+function leaveBar(): void {
+  const to = barReturn && barReturn.isConnected && barReturn.getClientRects().length ? barReturn : input;
+  to.focus({ preventScroll: true });
+}
+
 function openBarMenu(btn: HTMLButtonElement, byKeyboard: boolean): void {
+  rememberReturn();
   const r = btn.getBoundingClientRect();
-  showMenu(r.left, r.bottom, menuItems(btn.dataset.menu ?? ''), {
-    anchor: r, side: 'below', byKeyboard, opener: btn, label: btn.textContent ?? '',
+  showMenu(r.left, r.bottom, barMenu(btn.dataset.menu as BarMenu, barContext()), {
+    anchor: r, side: 'below', byKeyboard, label: btn.textContent ?? '',
+    // Con el teclado, Esc vuelve al título; con el ratón, a donde estaba. Al ejecutar algo, siempre a donde estaba.
+    opener: byKeyboard ? btn : barReturn,
+    returnTo: barReturn,
     // ← / → en la raíz: el menú vecino de la barra
     bar: (dir) => {
       const all = barButtons();
       const next = all[(all.indexOf(btn) + dir + all.length) % all.length];
       if (next) openBarMenu(next, true);
     },
+    onClose: () => {
+      btn.classList.remove('open');
+      btn.setAttribute('aria-expanded', 'false');
+      if (barOpen === btn) barOpen = null;
+    },
   });
+  barOpen = btn;
+  btn.classList.add('open');
+  btn.setAttribute('aria-expanded', 'true');
+  setBarTab(btn);
 }
-barButtons().forEach((btn) => {
+
+/** F10 o Alt (al soltarla): entrar en la barra por «Servidor», o salir de ella si ya se estaba. */
+function toggleBar(): void {
+  if (menuOpen()) {
+    const wasBar = !!barOpen;
+    hideMenu();
+    if (wasBar) return leaveBar();
+  }
+  if (inBar(document.activeElement)) return leaveBar();
+  rememberReturn();
+  const first = barButtons()[0];
+  setBarTab(first);
+  first.focus();
+}
+
+barButtons().forEach((btn, i, all) => {
+  // El ratón no le quita el foco a la caja: al elegir algo, el foco sigue donde estaba.
+  btn.addEventListener('mousedown', (e) => e.preventDefault());
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
+    // Segundo clic en el título abierto: se cierra.
+    if (barOpen === btn && menuOpen()) {
+      hideMenu();
+      if (e.detail !== 0) leaveBar();
+      return;
+    }
     openBarMenu(btn, e.detail === 0);
   });
+  // Con un menú de la barra abierto, pasar el ratón por otro título lo cambia.
+  btn.addEventListener('pointermove', (e) => {
+    if (barOpen && barOpen !== btn && menuOpen() && (e.movementX || e.movementY)) openBarMenu(btn, false);
+  });
+  btn.addEventListener('keydown', (e) => {
+    const go = (n: number) => {
+      e.preventDefault();
+      const b = all[(n + all.length) % all.length];
+      setBarTab(b);
+      b.focus();
+    };
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    switch (e.key) {
+      case 'ArrowRight': return go(i + 1);
+      case 'ArrowLeft': return go(i - 1);
+      case 'Home': return go(0);
+      case 'End': return go(all.length - 1);
+      case 'ArrowDown':
+      case 'ArrowUp':
+      case 'Enter':
+      case ' ':
+        e.preventDefault();
+        return openBarMenu(btn, true);
+      case 'Escape':
+        e.preventDefault();
+        return leaveBar();
+    }
+    // Una letra abre el menú que la tiene subrayada.
+    if (e.key.length === 1) {
+      const hit = all.find((b) => b.dataset.key === fold(e.key));
+      if (hit) {
+        e.preventDefault();
+        openBarMenu(hit, true);
+      }
+    }
+  });
 });
+
+// Alt sola (al soltarla, sin otra tecla en medio) entra en la barra; mientras se mantiene, se subrayan las letras.
+let altArmed = false;
+document.addEventListener('keydown', (e) => {
+  const altGr = isAltGr({ key: e.key, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, altGraph: e.getModifierState?.('AltGraph') });
+  if (e.key === 'Alt' && !altGr && !e.repeat && !e.ctrlKey && !e.shiftKey && !e.metaKey) {
+    altArmed = true;
+    document.body.classList.add('show-mnemonics');
+    return;
+  }
+  if (e.key !== 'Alt') altArmed = false;
+  if (altGr) return;
+  // F10: barra de menús (Mayús+F10 es el menú contextual).
+  if (e.key === 'F10' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault();
+    if (!modalOpen()) toggleBar();
+    return;
+  }
+  // Alt+letra de la barra: abre ese menú.
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.length === 1 && !modalOpen()) {
+    const hit = barButtons().find((b) => b.dataset.key === fold(e.key));
+    if (hit) {
+      e.preventDefault();
+      e.stopPropagation();
+      openBarMenu(hit, true);
+    }
+  }
+}, true);
+document.addEventListener('keyup', (e) => {
+  if (e.key !== 'Alt' && e.key !== 'AltGraph') return;
+  document.body.classList.remove('show-mnemonics');
+  const armed = altArmed;
+  altArmed = false;
+  if (armed && e.key === 'Alt' && !modalOpen()) {
+    e.preventDefault();
+    toggleBar();
+  }
+}, true);
+const disarm = () => {
+  altArmed = false;
+  document.body.classList.remove('show-mnemonics');
+};
+window.addEventListener('blur', disarm);
+document.addEventListener('pointerdown', disarm, true);
+
+// ------------------------------------------------- F6: saltar entre zonas
+
+/** Zonas de F6, en orden: botones, pestañas, árbol, conversación, usuarios, caja y barra de estado. */
+const ZONES: { box: () => HTMLElement | null; target: (box: HTMLElement) => HTMLElement | null }[] = [
+  { box: () => $('toolbar'), target: (z) => z.querySelector<HTMLElement>('button') },
+  { box: () => $('switchbar'), target: (z) => z.querySelector<HTMLElement>('.sw.active') ?? z.querySelector<HTMLElement>('.sw') },
+  { box: () => $('tree'), target: (z) => z.querySelector<HTMLElement>('.item.active') ?? z.querySelector<HTMLElement>('.item') },
+  { box: () => document.querySelector<HTMLElement>('.win.active .log'), target: (z) => (z.hasAttribute('tabindex') ? z : null) },
+  { box: () => document.querySelector<HTMLElement>('.win.active .nicks'), target: (z) => z.querySelector<HTMLElement>('.nick-row.selected') ?? z.querySelector<HTMLElement>('.nick-row') },
+  { box: () => document.querySelector<HTMLElement>('.win.active .input-form'), target: (z) => z.querySelector<HTMLElement>('.input') },
+  { box: () => $('statusbar'), target: (z) => [...z.querySelectorAll<HTMLElement>('button')].find((b) => b.getClientRects().length) ?? null },
+];
+const zoneMemory = new Map<number, HTMLElement>();
+const visible = (e: HTMLElement | null): e is HTMLElement => !!e && e.isConnected && e.getClientRects().length > 0 && !e.closest('[hidden]');
+
+document.addEventListener('focusin', (e) => {
+  const t = e.target as HTMLElement;
+  ZONES.forEach((z, i) => {
+    if (z.box()?.contains(t)) zoneMemory.set(i, t);
+  });
+});
+
+function moveZone(dir: 1 | -1): void {
+  const a = document.activeElement;
+  let cur = ZONES.findIndex((z) => !!a && !!z.box()?.contains(a));
+  if (cur < 0) cur = dir > 0 ? -1 : ZONES.length;
+  for (let step = 1; step <= ZONES.length; step++) {
+    const i = (((cur + dir * step) % ZONES.length) + ZONES.length) % ZONES.length;
+    const box = ZONES[i].box();
+    if (!visible(box)) continue;
+    const mem = zoneMemory.get(i);
+    const target = mem && box.contains(mem) && visible(mem) ? mem : ZONES[i].target(box);
+    if (visible(target)) {
+      target.focus();
+      return;
+    }
+  }
+}
+
+// ------------------------------------------------- Ayuda > Atajos de teclado (generado desde SHORTCUTS)
+
+function openKeysHelp(): void {
+  const box = $('keys-list');
+  box.replaceChildren();
+  const sections = [...new Set(SHORTCUTS.map((s) => s.section))];
+  sections.forEach((sec, n) => {
+    const h = el('h3', '', sec);
+    h.id = `keys-sec-${n}`;
+    const table = el('table', 'keys-table');
+    table.setAttribute('aria-labelledby', h.id);
+    const head = el('tr');
+    for (const t of ['Teclas', 'Qué hace']) {
+      const th = el('th', '', t);
+      th.scope = 'col';
+      head.append(th);
+    }
+    table.append(head);
+    for (const s of SHORTCUTS.filter((x) => x.section === sec && !/^win[2-9]$/.test(x.id))) {
+      const tr = el('tr');
+      const keys = el('td');
+      // Ctrl+1 … Ctrl+9 en una sola fila.
+      const list = s.id === 'win1' ? ['Ctrl+1', 'Ctrl+9'] : s.keys;
+      const label = s.id === 'win1' ? 'Ir a la ventana 1 a 9 (en el orden de la barra de pestañas)' : s.label;
+      list.forEach((k, i) => {
+        if (i) keys.append(s.id === 'win1' ? ' … ' : i === list.length - 1 ? ' o ' : ', ');
+        keys.append(el('kbd', '', k));
+      });
+      tr.append(keys, el('td', '', label));
+      table.append(tr);
+    }
+    box.append(h, table);
+  });
+  const fk = Object.keys(st.settings.fkeys ?? {}).filter((k) => /^S?F(1|6)$/.test(k));
+  if (fk.length) {
+    box.prepend(el('p', 'hint', `Tienes ${fk.join(' y ')} asignada${fk.length > 1 ? 's' : ''} en Teclas de función y tiene${fk.length > 1 ? 'n' : ''} prioridad. Ctrl+F6 y Ctrl+Mayús+F6 siempre saltan entre zonas.`));
+  }
+  dialog('dlg-keys').showModal();
+  box.scrollTop = 0;
+}
 
 $('btn-connect').addEventListener('click', () => openServers());
 $('btn-cascade').addEventListener('click', () => arrange('cascade'));
 $('btn-tile').addEventListener('click', () => arrange('grid'));
 $('btn-max').addEventListener('click', () => setMaxed(!desktop.classList.contains('maxed')));
-$('btn-find').addEventListener('click', () => {
-  $('find').hidden = false;
-  $('find-input').focus();
-});
+$('btn-find').addEventListener('click', () => openFind());
 
 $('switchbar').addEventListener('contextmenu', (e) => {
   if ((e.target as HTMLElement).closest('.sw')) return;
@@ -1526,17 +1890,10 @@ $('sb-note').addEventListener('click', () => {
 window.setInterval(renderStatus, 20000);
 
 // ----------------------------------------------------- botones nuevos y teclas de función
-$('btn-disconnect').addEventListener('click', () => send('/disconnect'));
+$('btn-disconnect').addEventListener('click', () => void disconnectNet());
 $('btn-join').addEventListener('click', () => joinDialog());
 $('btn-query').addEventListener('click', () => queryDialog());
 $('btn-away').addEventListener('click', () => send('/away'));
-document.addEventListener('keydown', (e) => {
-  if (!/^F([1-9]|1[0-2])$/.test(e.key) || e.ctrlKey || e.altKey || e.metaKey) return;
-  const cmd = st.settings.fkeys?.[e.shiftKey ? 'S' + e.key : e.key];
-  if (!cmd) return;
-  e.preventDefault();
-  send(cmd);
-});
 
 // Búsqueda en la conversación (Ctrl+F)
 function applyFind(): void {
@@ -1557,13 +1914,6 @@ $('find-input').addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeFind();
 });
 $('find-close').addEventListener('click', closeFind);
-document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-    e.preventDefault();
-    $('find').hidden = false;
-    $('find-input').focus();
-  }
-});
 
 // ------------------------------------------------------------------ inicio
 
@@ -1583,7 +1933,7 @@ async function start(): Promise<void> {
   local.buffers.set(STATUS, welcome);
   ensureWin(LOCAL, welcome);
   for (const s of snap.sessions) {
-    const st = ensureSession({ sid: s.sid, name: s.name, state: s.state, nick: s.nick });
+    const st = ensureSession({ sid: s.sid, name: s.name, state: s.state, nick: s.nick, lag: s.lag, away: s.away, services: s.services, network: s.network });
     for (const b of s.buffers) {
       const buf = getBuffer(st.info.sid, b.name, b.type)!;
       buf.topic = b.topic;
@@ -1599,6 +1949,12 @@ async function start(): Promise<void> {
   activate(LOCAL, STATUS);
   renderDcc();
   renderStatus();
+  try {
+    const z = Number(localStorage.getItem('onda.zoom'));
+    if (z && z !== 1) void window.onda.invoke('zoom', z);
+  } catch {
+    /* sin zoom guardado */
+  }
 }
 
 void start();

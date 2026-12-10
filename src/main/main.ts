@@ -94,6 +94,13 @@ app.whenReady().then(() => {
     else if (action === 'paste') wc.paste();
     else if (action === 'selectAll') wc.selectAll();
   });
+  // Zoom de la ventana (Ctrl++, Ctrl+-, Ctrl+0): sin menú nativo no hay aceleradores de Chromium.
+  h('zoom', (factor?: number) => {
+    const wc = win?.webContents;
+    if (!wc) return 1;
+    if (typeof factor === 'number' && Number.isFinite(factor)) wc.setZoomFactor(Math.min(3, Math.max(0.5, factor)));
+    return wc.getZoomFactor();
+  });
   h('clipboard:write', (text: string) => clipboard.writeText(String(text).slice(0, 2_000_000)));
   h('dcc:reveal', (id: string) => {
     const d = core.snapshot().dccs.find((x) => x.id === id);
