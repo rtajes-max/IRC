@@ -114,6 +114,28 @@ export interface DccInfo {
   path?: string;
 }
 
+/** Entrada de una lista de modos del canal (vetos, excepciones, invitaciones, silenciados…). */
+export interface ModeListEntry {
+  mask: string;
+  by: string;
+  /** Momento en milisegundos (0 si el servidor no lo da). */
+  at: number;
+}
+
+/** Lo que necesita la ventana de modos y tema de un canal. */
+export interface ChannelInfo {
+  channel: string;
+  topic: string;
+  modes: Record<string, string>;
+  /** Modos de lista que admite el servidor (b, e, I, q…). */
+  listModes: string;
+  /** Modos sencillos y con parámetro que admite el servidor. */
+  flagModes: string;
+  paramModes: string;
+  /** Tu prefijo en el canal (@, %, +…), vacío si no tienes ninguno. */
+  myPrefix: string;
+}
+
 export interface ChannelListEntry {
   name: string;
   users: number;
@@ -136,6 +158,11 @@ export type UiEvent =
   | { type: 'dialog'; name: string; view: DialogView | null }
   | { type: 'chanlist'; sid: string; channels: ChannelListEntry[] }
   | { type: 'chanlist:open'; sid: string }
+  | { type: 'chanlist:progress'; sid: string; count: number }
+  | { type: 'chanlist:error'; sid: string; text: string }
+  | { type: 'chancentral:open'; sid: string; channel: string }
+  | { type: 'chanmodes'; sid: string; channel: string; modes: Record<string, string> }
+  | { type: 'modelist'; sid: string; channel: string; mode: string; entries: ModeListEntry[]; error?: string }
   | { type: 'scripts' }
   | { type: 'settings'; settings: Settings };
 

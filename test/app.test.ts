@@ -595,6 +595,85 @@ describe('filtro de entradas y salidas', () => {
   });
 });
 
+describe('modos del canal, vetos y /list', () => {
+  it('máscaras de veto al estilo de mIRC', async () => {
+    const { banMask } = await import('../src/core/app');
+    expect(banMask('ana', '~ana@host.ejemplo.com')).toBe('*!*@host.ejemplo.com');
+    expect(banMask('ana', '~ana@host.ejemplo.com', 0)).toBe('*!~ana@host.ejemplo.com');
+    expect(banMask('ana', '~ana@host.ejemplo.com', 1)).toBe('*!*ana@host.ejemplo.com');
+    expect(banMask('ana', '~ana@host.ejemplo.com', 4)).toBe('*!*@*.ejemplo.com');
+    expect(banMask('ana', 'ana@10.1.2.3', 4)).toBe('*!*@10.1.2.*');
+    expect(banMask('ana', undefined)).toBe('ana!*@*');
+  });
+
+  it('sigue los modos, entrega las listas a la ventana del canal y avisa si el servidor rechaza /list', async () => {
+    const net = await import('node:net');
+    const sent: string[] = [];
+    let sock: import('node:net').Socket | undefined;
+    const srv = net.createServer((x) => {
+      sock = x;
+      x.setEncoding('utf8');
+      x.on('error', () => undefined);
+      let buf = '';
+      x.on('data', (d: string) => {
+        buf += d;
+        let i: number;
+        while ((i = buf.indexOf('\r\n')) !== -1) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          sent.push(line);
+          if (line.startsWith('USER ')) {
+            x.write(':srv 001 yo :Hola\r\n:srv 004 yo srv ergo-2.14.0 o o\r\n:srv 005 yo CHANMODES=Ibe,k,fl,CEMRUimnstu PREFIX=(qaohv)~&@%+ :ok\r\n');
+            x.write(':yo!u@h JOIN #sala\r\n:srv 353 yo = #sala :@yo ana\r\n:srv 366 yo #sala :fin\r\n:ana!~ana@casa.ejemplo.net PRIVMSG #sala :hola\r\n');
+          } else if (line === 'MODE #sala') x.write(':srv 324 yo #sala +ntk secreto\r\n:srv 329 yo #sala 1700000000\r\n');
+          else if (line === 'MODE #sala +b') x.write(':srv 367 yo #sala *!*@malo.net op 1700000000\r\n:srv 368 yo #sala :fin\r\n');
+          else if (line === 'MODE #sala +e') x.write(':srv 482 yo #sala :No eres operador\r\n');
+          else if (line === 'LIST') x.write(':srv 263 yo LIST :This command could not be completed because it has been used recently\r\n');
+        }
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as import('node:net').AddressInfo).port;
+    const app = new AppCore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'onda-cc-')) });
+    const ev: UiEvent[] = [];
+    app.on('ui', (e: UiEvent) => ev.push(e));
+    const sid = app.connect({ name: 'L', host: '127.0.0.1', port, tls: false, nick: 'yo' });
+    await waitFor(() => ev.some((e) => e.type === 'line' && e.line.text === 'hola'), 'mensaje');
+    const info = app.channelInfo(sid, '#sala');
+    expect(info).toMatchObject({ channel: '#sala', listModes: 'Ibe', paramModes: 'kfl', myPrefix: '@' });
+    await waitFor(() => ev.some((e) => e.type === 'chanmodes' && e.modes.k === 'secreto'), 'modos');
+    expect(ev.find((e) => e.type === 'chanmodes')).toMatchObject({ modes: { n: '', t: '', k: 'secreto' } });
+    // El 324 y el 329 pedidos por la ventana no se escriben en el canal.
+    expect(ev.some((e) => e.type === 'line' && /Modos del canal|Canal creado/.test(e.line.text))).toBe(false);
+    app.requestModeList(sid, '#sala', 'b');
+    app.requestModeList(sid, '#sala', 'e');
+    await waitFor(() => ev.filter((e) => e.type === 'modelist').length === 2, 'listas');
+    const lists = ev.flatMap((e) => (e.type === 'modelist' ? [e] : []));
+    expect(lists[0]).toMatchObject({ mode: 'b', entries: [{ mask: '*!*@malo.net', by: 'op', at: 1700000000000 }] });
+    expect(lists[1]).toMatchObject({ mode: 'e', entries: [], error: 'No eres operador' });
+    // Cambios desde la ventana, veto por máquina, expulsión con veto, volver a entrar y veto de red (Ergo).
+    app.applyChannel(sid, '#sala', { topic: 'Nuevo tema', modes: '-k+ml', args: ['secreto', '30'] });
+    app.input(sid, '#sala', '/ban ana 2');
+    app.input(sid, '#sala', '/kb ana fuera');
+    app.input(sid, '#sala', '/cycle');
+    app.input(sid, '#sala', '/netban ana 2h spam');
+    app.input(sid, '#sala', '/channel');
+    expect(ev.some((e) => e.type === 'chancentral:open' && e.channel === '#sala')).toBe(true);
+    app.input(sid, '#sala', '/list');
+    await waitFor(() => ev.some((e) => e.type === 'chanlist:error'), 'error de /list');
+    expect(ev.find((e) => e.type === 'chanlist:error')).toMatchObject({ text: expect.stringContaining('used recently') });
+    await waitFor(() => sent.includes('LIST'), 'enviado');
+    expect(sent).toEqual(expect.arrayContaining([
+      'TOPIC #sala :Nuevo tema', 'MODE #sala -k+ml secreto 30', 'MODE #sala +b *!*@casa.ejemplo.net',
+      'KICK #sala ana :fuera', 'PART #sala :Vuelvo enseguida', 'JOIN #sala secreto',
+      'KLINE ANDKILL duration 2h *!*@casa.ejemplo.net spam',
+    ]));
+    void sock;
+    app.shutdown();
+    srv.close();
+  }, 30000);
+});
+
 describe('ventanas personalizadas', () => {
   it('/window, /aline, /echo @ventana, on INPUT y cierre', () => {
     const app = new AppCore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'onda-win-')) });

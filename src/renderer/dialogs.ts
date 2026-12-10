@@ -339,14 +339,37 @@ $('ignore-form').addEventListener('submit', async (e) => {
 export const chanLists = new Map<string, ChannelListEntry[]>();
 export let listSid = '';
 
+/** Canales recibidos hasta ahora por conexión, mientras llega la lista. */
+const listProgress = new Map<string, number>();
+const listErrors = new Map<string, string>();
+
+export function chanListProgress(sid: string, count: number): void {
+  listProgress.set(sid, count);
+  if (listSid === sid && !chanLists.has(sid)) renderChanList();
+}
+
+export function chanListError(sid: string, text: string): void {
+  listErrors.set(sid, text);
+  listProgress.delete(sid);
+  if (listSid === sid) renderChanList();
+}
+
 export function renderChanList(): void {
   const all = chanLists.get(listSid);
   const out = $('list-results');
   out.replaceChildren();
+  const status = $('list-status');
+  status.classList.remove('error');
   if (!all) {
-    $('list-status').textContent = 'Pidiendo la lista al servidor…';
+    const err = listErrors.get(listSid);
+    const n = listProgress.get(listSid);
+    if (err) {
+      status.classList.add('error');
+      status.textContent = `El servidor no ha dado la lista: ${err}. Espera un poco y pulsa «Actualizar».`;
+    } else status.textContent = n ? `Recibiendo la lista… ${n.toLocaleString('es')} canales hasta ahora` : 'Pidiendo la lista al servidor…';
     return;
   }
+  listProgress.delete(listSid);
   const q = $<HTMLInputElement>('list-filter').value.trim().toLowerCase();
   const hits = q ? all.filter((c) => c.name.toLowerCase().includes(q) || c.topic.toLowerCase().includes(q)) : all;
   $('list-status').textContent = `${hits.length} de ${all.length} canales${hits.length > 500 ? ' (se muestran los 500 con más usuarios)' : ''}. Pulsa uno para entrar.`;
@@ -366,7 +389,11 @@ export function renderChanList(): void {
 /** Abre la lista de canales de una conexión, vacía y «pidiendo…» hasta que lleguen los datos. */
 export function openChanList(sid: string, loading: boolean): void {
   listSid = sid;
-  if (loading) chanLists.delete(sid);
+  if (loading) {
+    chanLists.delete(sid);
+    listErrors.delete(sid);
+    listProgress.delete(sid);
+  }
   const dlg = dialog('dlg-list');
   if (!dlg.open) dlg.showModal();
   renderChanList();
@@ -374,6 +401,8 @@ export function openChanList(sid: string, loading: boolean): void {
 
 function requestChanList(): void {
   chanLists.delete(listSid);
+  listErrors.delete(listSid);
+  listProgress.delete(listSid);
   renderChanList();
   void window.onda.invoke('input', listSid, STATUS, '/list');
 }
@@ -417,3 +446,30 @@ $('logs-form').addEventListener('submit', async (e) => {
     out.append(row);
   }
 });
+
+// Pregunta de uno o varios datos (sustituye a prompt(), que no existe en la aplicación)
+export interface AskField {
+  label: string;
+  value?: string;
+}
+
+export function askFields(title: string, fields: AskField[]): Promise<string[] | null> {
+  const dlg = dialog('dlg-ask');
+  $('ask-title').textContent = title;
+  const box = $('ask-fields');
+  box.replaceChildren();
+  const inputs = fields.map((f) => {
+    const label = el('label', '', f.label);
+    const input = el('input');
+    input.value = f.value ?? '';
+    label.append(input);
+    box.append(label);
+    return input;
+  });
+  dlg.returnValue = '';
+  dlg.showModal();
+  inputs[0]?.select();
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok' ? inputs.map((i) => i.value.trim()) : null), { once: true });
+  });
+}

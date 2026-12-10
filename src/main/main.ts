@@ -58,6 +58,10 @@ app.whenReady().then(() => {
   h('setActive', (sid: string, buffer: string) => core.setActive(String(sid), String(buffer)));
   h('typing', (sid: string, buffer: string, state: 'active' | 'paused' | 'done') => core.typing(sid, buffer, state));
   h('closeBuffer', (sid: string, buffer: string) => core.closeBuffer(sid, buffer));
+  h('chan:info', (sid: string, channel: string) => core.channelInfo(String(sid), String(channel)));
+  h('chan:list', (sid: string, channel: string, mode: string) => core.requestModeList(String(sid), String(channel), String(mode)));
+  h('chan:apply', (sid: string, channel: string, change: { topic?: string; modes?: string; args?: string[] }) =>
+    core.applyChannel(String(sid), String(channel), change && typeof change === 'object' ? change : {}));
   h('connect', (cfg: NetworkConfig, save: boolean) => {
     if (save) core.saveNetwork(cfg);
     return core.connect(cfg);

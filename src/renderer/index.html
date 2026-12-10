@@ -192,6 +192,45 @@
     <menu><button class="close">Cerrar</button></menu>
   </dialog>
 
+  <dialog id="dlg-chan" class="wide">
+    <form id="cc-form" method="dialog">
+      <h2 id="cc-title">Modos y tema</h2>
+      <p id="cc-note" class="hint warn" hidden></p>
+      <label class="cc-topic-label">Tema
+        <span class="cc-topic-row">
+          <input id="cc-topic" autocomplete="off" spellcheck="true">
+          <select id="cc-history" aria-label="Temas anteriores"></select>
+        </span>
+      </label>
+      <section id="cc-lists">
+        <div id="cc-tabs" class="cc-tabs" role="tablist"></div>
+        <div id="cc-list" class="cc-list" role="listbox"></div>
+        <p id="cc-list-hint" class="hint"></p>
+        <div class="cc-list-actions">
+          <input id="cc-mask" placeholder="Máscara, p. ej. *!*@máquina o nick!*@*" aria-label="Máscara" autocomplete="off">
+          <button type="button" id="cc-add">Añadir</button>
+          <button type="button" id="cc-edit">Cambiar</button>
+          <button type="button" id="cc-del">Quitar</button>
+          <button type="button" id="cc-refresh">Actualizar</button>
+        </div>
+      </section>
+      <fieldset class="cc-modes">
+        <legend>Modos del canal</legend>
+        <div id="cc-modes-box"></div>
+        <p id="cc-other" class="hint"></p>
+      </fieldset>
+      <menu><button value="cancel" class="close">Cancelar</button><button value="ok" class="primary">Aceptar</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-ask">
+    <form method="dialog">
+      <h2 id="ask-title"></h2>
+      <div id="ask-fields" class="ask-fields"></div>
+      <menu><button value="cancel" class="close">Cancelar</button><button value="ok" class="primary">Aceptar</button></menu>
+    </form>
+  </dialog>
+
   <dialog id="dlg-settings">
     <form method="dialog" id="settings-form">
       <h2>Ajustes</h2>

@@ -4,10 +4,11 @@ import type {
 } from '../core/types';
 import { $, el, key } from './dom';
 import { appendFormatted, fmtSize, nickColor, splitRelay } from './format';
-import { MenuItem, showMenu } from './menu';
+import { MenuItem, hideMenu, inMenu, showMenu } from './menu';
 import { syncDialog } from './script-dialogs';
 import { openServers } from './servers';
-import { chanLists, dialog, editNetwork, listSid, loadScripts, openChanList, renderChanList, renderDcc } from './dialogs';
+import { chanCentralEvent, openChanCentral, rememberTopic } from './chancentral';
+import { AskField, askFields, chanListError, chanListProgress, chanLists, dialog, editNetwork, listSid, loadScripts, openChanList, renderChanList, renderDcc } from './dialogs';
 import {
   BufferState, LOCAL, MAX_LINES, STATUS, activeBuffer, dccs, ensureSession, getBuffer, isActive, newBuffer, send, sessions, st,
 } from './state';
@@ -27,6 +28,8 @@ interface Win {
   typing: HTMLElement;
   mynick: HTMLElement;
   input: HTMLTextAreaElement;
+  /** Nick marcado en la lista de usuarios. */
+  selectedNick?: string;
 }
 const wins = new Map<string, Win>();
 const winId = (sid: string, buffer: string) => `${sid}\u0000${key(buffer)}`;
@@ -244,7 +247,7 @@ function ensureWin(sid: string, b: BufferState): Win {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   });
-  // Clic derecho en la conversación: popups de los scripts para canal, privado o estado.
+  // Clic derecho en la conversación: copiar y pegar a mano; el resto, agrupado en el menú de la ventana.
   wlog.addEventListener('contextmenu', async (e) => {
     const t = e.target as HTMLElement;
     if (t.closest('.nick') && !window.getSelection()?.toString()) return; // el nick tiene su propio menú
@@ -256,26 +259,25 @@ function ensureWin(sid: string, b: BufferState): Win {
     const copyText = (text: string) => () => window.onda.invoke('clipboard:write', text);
     const items: MenuItem[] = [];
     if (selection) items.push(['Copiar', () => window.onda.invoke('edit', 'copy')]);
-    if (link) items.push(['Copiar enlace', copyText(link.href)], ['Abrir enlace', () => window.open(link.href, '_blank', 'noopener')]);
     if (row?.dataset.plain) items.push(['Copiar esta línea', copyText(row.dataset.plain)]);
-    items.push(
-      ['Copiar toda la conversación', copyText([...wlog.querySelectorAll<HTMLElement>('.row')].map((r) => r.dataset.plain ?? '').filter(Boolean).join('\n'))],
-      ['Seleccionar todo', () => {
-        const range = document.createRange();
-        range.selectNodeContents(wlog);
-        const sel = window.getSelection();
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-      }],
-      null,
-      ['Buscar…', () => $('btn-find').click()],
-      ['Limpiar la ventana', () => send('/clear')],
-    );
-    if (b.type === 'channel') items.push(null, ...joinPartItems(sid, b.name));
+    items.push(['Pegar', () => {
+      winput.focus();
+      void window.onda.invoke('edit', 'paste');
+    }]);
+    if (link) items.push(null, ['Copiar enlace', copyText(link.href)], ['Abrir enlace', () => window.open(link.href, '_blank', 'noopener')]);
+    const cur = getBuffer(sid, b.name) ?? b;
+    items.push(null, [windowMenuLabel(sid, cur), windowActions(sid, cur)]);
     // Popups de los scripts para canal, privado o estado
     const extra = await scriptItems();
     if (extra.length) items.push(null, ...extra);
     showMenu(clientX, clientY, items);
+  });
+  // Doble clic en la conversación de un canal: ventana de modos y tema (como la «Channel Central» de mIRC).
+  wlog.addEventListener('dblclick', (e) => {
+    const t = e.target as HTMLElement;
+    if (b.type !== 'channel' || t.closest('.nick, a, .react')) return;
+    window.getSelection()?.removeAllRanges();
+    openChanCentral(sid, b.name);
   });
   topic.addEventListener('contextmenu', (e) => {
     const text = stripFormatting(getBuffer(sid, b.name)?.topic ?? '');
@@ -314,14 +316,13 @@ function renderTree(): void {
       if (b.type === 'status') row.append(el('span', 'dot ' + s.info.state));
       row.append(el('span', 'label', b.type === 'status' ? s.info.name : b.name));
       if (b.unread) row.append(el('span', 'badge' + (b.highlight ? ' hl' : ''), String(Math.min(b.unread, 999))));
+      const x = closeX(s.info.sid, b);
+      if (x) row.append(x);
       row.title = b.type === 'status' ? `${s.info.name} (${stateLabel(s.info.state)})` : b.name;
       row.addEventListener('click', () => activate(s.info.sid, b.name));
       row.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        if (s.info.sid === LOCAL && b.type !== 'custom') return;
-        showMenu(e.clientX, e.clientY, [
-          [b.type === 'status' ? 'Desconectar y cerrar' : b.type === 'channel' ? 'Salir del canal' : 'Cerrar', () => window.onda.invoke('closeBuffer', s.info.sid, b.name)],
-        ]);
+        showMenu(e.clientX, e.clientY, windowActions(s.info.sid, b));
       });
       net.append(row);
     }
@@ -338,7 +339,10 @@ function renderSwitchbar(): void {
   for (const s of sessions.values()) {
     const list = [...s.buffers.values()].sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || a.name.localeCompare(b.name));
     for (const b of list) {
-      const btn = el('button', 'sw', b.type === 'status' ? s.info.name : b.name);
+      const btn = el('button', 'sw');
+      btn.append(el('span', 'sw-label', b.type === 'status' ? s.info.name : b.name));
+      const x = closeX(s.info.sid, b);
+      if (x) btn.append(x);
       btn.type = 'button';
       btn.setAttribute('role', 'tab');
       const on = isActive(s.info.sid, b.name);
@@ -351,14 +355,11 @@ function renderSwitchbar(): void {
       if (winOf(s.info.sid, b.name)?.root.classList.contains('min')) btn.classList.add('minimized');
       btn.addEventListener('click', () => activate(s.info.sid, b.name));
       btn.addEventListener('auxclick', (e) => {
-        if (e.button === 1 && !(s.info.sid === LOCAL && b.type !== 'custom')) void window.onda.invoke('closeBuffer', s.info.sid, b.name);
+        if (e.button === 1) closeTab(s.info.sid, b);
       });
       btn.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        if (s.info.sid === LOCAL && b.type !== 'custom') return;
-        showMenu(e.clientX, e.clientY, [
-          [b.type === 'status' ? 'Desconectar y cerrar' : b.type === 'channel' ? 'Salir del canal' : 'Cerrar', () => window.onda.invoke('closeBuffer', s.info.sid, b.name)],
-        ]);
+        showMenu(e.clientX, e.clientY, windowActions(s.info.sid, b));
       });
       bar.append(btn);
     }
@@ -397,13 +398,21 @@ function renderNicks(w: Win | undefined = winOf(st.active.sid, st.active.buffer)
     row.type = 'button';
     row.append(el('span', 'pfx', n.prefix[0] ?? ''), document.createTextNode(n.nick));
     row.style.color = nickColor(n.nick);
-    row.addEventListener('dblclick', () => send(`/query ${n.nick}`));
-    const menu = (e: MouseEvent) => {
+    row.title = `${n.nick} · doble clic: conversación privada · clic derecho: acciones`;
+    if (w.selectedNick && key(w.selectedNick) === key(n.nick)) row.classList.add('selected');
+    row.addEventListener('click', () => {
+      w.selectedNick = n.nick;
+      pane.querySelectorAll('.nick-row.selected').forEach((r) => r.classList.remove('selected'));
+      row.classList.add('selected');
+    });
+    row.addEventListener('dblclick', () => openQuery(w.sid, n.nick));
+    row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      void nickMenu(e.clientX, e.clientY, n.nick);
-    };
-    row.addEventListener('contextmenu', menu);
-    row.addEventListener('click', menu);
+      w.selectedNick = n.nick;
+      pane.querySelectorAll('.nick-row.selected').forEach((r) => r.classList.remove('selected'));
+      row.classList.add('selected');
+      void nickMenu(e.clientX, e.clientY, n.nick, w.sid, b.name);
+    });
     pane.append(row);
   }
   if (b.relayed.size) {
@@ -437,47 +446,213 @@ async function scriptItems(nick?: string): Promise<MenuItem[]> {
   } catch {
     return [];
   }
-  const out: MenuItem[] = [];
-  const walk = (list: ScriptMenuEntry[], depth: number) => {
+  const walk = (list: ScriptMenuEntry[]): MenuItem[] => {
+    const out: MenuItem[] = [];
     for (const e of list) {
-      const pad = '\u2003'.repeat(depth);
       if (e.separator) out.push(null);
-      else if (e.children) {
-        out.push([pad + e.label, null]);
-        walk(e.children, depth + 1);
-      } else if (e.id) out.push([pad + e.label, () => window.onda.invoke('menu:run', e.id, sid, buffer, nick)]);
+      else if (e.children) out.push([e.label, walk(e.children)]);
+      else if (e.id) out.push([e.label, () => window.onda.invoke('menu:run', e.id, sid, buffer, nick)]);
     }
+    return out;
   };
-  walk(entries, 0);
-  return out;
+  return walk(entries);
 }
 
-async function nickMenu(x: number, y: number, nick: string): Promise<void> {
-  const sid = st.active.sid;
+/** Ejecuta un comando como si se escribiera en una ventana concreta (no necesariamente la activa). */
+function runIn(sid: string, buffer: string, text: string): void {
+  void window.onda.invoke('input', sid, buffer, text);
+}
+
+/** Abre (o trae al frente) la conversación privada con un nick. */
+function openQuery(sid: string, nick: string): void {
+  runIn(sid, getBuffer(sid, st.active.buffer) ? st.active.buffer : STATUS, `/query ${nick}`);
+}
+
+const isIgnored = (nick: string) => st.settings.ignore.some((m) => key(m) === key(nick));
+
+async function nickMenu(x: number, y: number, nick: string, sid = st.active.sid, buffer = st.active.buffer): Promise<void> {
   const extra = await scriptItems(nick);
-  const inChan = activeBuffer()?.type === 'channel';
-  showMenu(x, y, [
-    ['Conversación privada', () => send(`/query ${nick}`)],
-    ['Información (whois)', () => send(`/whois ${nick}`)],
-    ['Mencionar', () => insertText(nick + ': ')],
+  const b = getBuffer(sid, buffer);
+  const chan = b?.type === 'channel' ? b.name : '';
+  const here = (text: string) => () => runIn(sid, buffer, text);
+  const isMe = key(sessions.get(sid)?.info.nick ?? '') === key(nick);
+  const items: MenuItem[] = [
+    ['Conversación privada', () => openQuery(sid, nick)],
+    ['Información (whois)', here(`/whois ${nick}`)],
+    ['Mencionar', () => insertText(nick + (st.settings.nickSuffix || ': '))],
     ['Copiar el nick', () => window.onda.invoke('clipboard:write', nick)],
-    [st.settings.ignore.some((m) => m.toLowerCase() === nick.toLowerCase()) ? 'Dejar de ignorar' : 'Ignorar', () =>
-      send(`/${st.settings.ignore.some((m) => m.toLowerCase() === nick.toLowerCase()) ? 'unignore' : 'ignore'} ${nick}`)],
     null,
-    ...(inChan
-      ? ([
-          ['Dar op', () => send(`/op ${nick}`)],
-          ['Quitar op', () => send(`/deop ${nick}`)],
-          ['Dar voz', () => send(`/voice ${nick}`)],
-          ['Expulsar', () => send(`/kick ${nick}`)],
-          null,
-        ] as MenuItem[])
-      : []),
-    ['Enviar archivo…', () => window.onda.invoke('dcc:send', sid, nick)],
-    ['Enviar archivo (modo pasivo)…', () => window.onda.invoke('dcc:send', sid, nick, true)],
-    ['Chat directo (DCC)', () => window.onda.invoke('dcc:chat', sid, nick)],
-    ...(extra.length ? [null, ...extra] : []),
-  ]);
+  ];
+  if (chan) {
+    items.push(
+      ['Control en el canal', [
+        ['Dar op (@)', here(`/op ${chan} ${nick}`)],
+        ['Quitar op', here(`/deop ${chan} ${nick}`)],
+        ['Dar media op (%)', here(`/halfop ${chan} ${nick}`)],
+        ['Quitar media op', here(`/dehalfop ${chan} ${nick}`)],
+        ['Dar voz (+)', here(`/voice ${chan} ${nick}`)],
+        ['Quitar voz', here(`/devoice ${chan} ${nick}`)],
+      ]],
+      ['Expulsar y vetar', [
+        ['Expulsar', here(`/kick ${chan} ${nick}`)],
+        ['Expulsar con motivo…', ask(`Expulsar a ${nick} de ${chan}`, [{ label: 'Motivo' }], ([r]) => runIn(sid, buffer, `/kick ${chan} ${nick} ${r}`))],
+        null,
+        ['Vetar su máquina (*!*@máquina)', here(`/ban ${chan} ${nick} 2`)],
+        ['Vetar su nick (nick!*@*)', here(`/ban ${chan} ${nick}`)],
+        ['Vetar y expulsar…', ask(`Vetar y expulsar a ${nick} de ${chan}`, [{ label: 'Motivo', value: 'Vetado' }], ([r]) => runIn(sid, buffer, `/kb ${chan} ${nick} ${r}`))],
+        null,
+        ['Vetos del canal…', () => openChanCentral(sid, chan)],
+      ]],
+      ['Servicios (ChanServ)', [
+        ['Op', here(`/msg ChanServ OP ${chan} ${nick}`)],
+        ['Quitar op', here(`/msg ChanServ DEOP ${chan} ${nick}`)],
+        ['Voz', here(`/msg ChanServ VOICE ${chan} ${nick}`)],
+        ['Quitar voz', here(`/msg ChanServ DEVOICE ${chan} ${nick}`)],
+        null,
+        ['Expulsar', here(`/msg ChanServ KICK ${chan} ${nick}`)],
+        ['Vetar', here(`/msg ChanServ BAN ${chan} ${nick}`)],
+        ['Quitar veto', here(`/msg ChanServ UNBAN ${chan} ${nick}`)],
+        ['Expulsión automática (AKICK)…', ask(`Expulsión automática de ${nick} en ${chan}`, [{ label: 'Motivo', value: 'Vetado' }], ([r]) => runIn(sid, buffer, `/msg ChanServ AKICK ${chan} ADD ${nick} ${r}`))],
+      ]],
+    );
+  }
+  items.push(
+    ['En la red', [
+      ['Información ampliada', here(`/whois ${nick} ${nick}`)],
+      ['¿Quién era? (whowas)', here(`/whowas ${nick}`)],
+      ['Invitar a un canal…', ask(`Invitar a ${nick}`, [{ label: 'Canal', value: chan || '#' }], ([c]) => runIn(sid, buffer, `/invite ${nick} ${c}`))],
+      ['Avisarme cuando entre o salga', here(`/notify ${nick}`)],
+      [isIgnored(nick) ? 'Dejar de ignorar' : 'Ignorar', here(`/${isIgnored(nick) ? 'unignore' : 'ignore'} ${nick}`)],
+      null,
+      ['Operador de red (IRCop)', null],
+      ['Desconectarle de la red (KILL)…', ask(`Desconectar a ${nick} de la red`, [{ label: 'Motivo' }], ([r]) => runIn(sid, buffer, `/quote KILL ${nick} :${r || 'Desconectado'}`))],
+      ['Vetarle en la red (K-line)…', ask(`Vetar a ${nick} en toda la red`, [
+        { label: 'Duración (30m, 2h, 1d… vacío = para siempre)', value: '1d' },
+        { label: 'Motivo', value: 'Vetado' },
+      ], ([d, r]) => runIn(sid, buffer, `/netban ${nick} ${d?.trim() ?? ''} ${r}`.replace(/  +/g, ' ')))],
+    ]],
+    ['CTCP', [
+      ['Ping (lag)', here(`/ctcp ${nick} PING ${Date.now()}`)],
+      ['Versión del cliente', here(`/ctcp ${nick} VERSION`)],
+      ['Hora', here(`/ctcp ${nick} TIME`)],
+    ]],
+    ['DCC', [
+      ['Enviar archivo…', () => window.onda.invoke('dcc:send', sid, nick)],
+      ['Enviar archivo (modo pasivo)…', () => window.onda.invoke('dcc:send', sid, nick, true)],
+      ['Chat directo', () => window.onda.invoke('dcc:chat', sid, nick)],
+    ]],
+  );
+  if (isMe) items.splice(0, 1);
+  if (extra.length) items.push(null, ...extra);
+  showMenu(x, y, items);
+}
+
+// ------------------------------------------------- menús de las ventanas
+
+/** ¿Se puede cerrar esta pestaña? La consola de Onda no. */
+const closable = (sid: string, b: BufferState) => !(sid === LOCAL && b.type !== 'custom');
+
+function closeLabel(b: BufferState): string {
+  return b.type === 'status' ? 'Desconectar y cerrar' : b.type === 'channel' ? 'Salir del canal' : 'Cerrar';
+}
+
+/** Cierra una pestaña: sale del canal, cierra el privado o, en la de un servidor, desconecta (tras confirmarlo). */
+function closeTab(sid: string, b: BufferState): void {
+  if (!closable(sid, b)) return;
+  const s = sessions.get(sid);
+  if (b.type === 'status' && s && s.info.state !== 'disconnected' && !window.confirm(`¿Desconectar de ${s.info.name} y cerrar sus ventanas?`)) return;
+  void window.onda.invoke('closeBuffer', sid, b.name);
+}
+
+/** La × de las pestañas del árbol y de la barra de ventanas. */
+function closeX(sid: string, b: BufferState): HTMLElement | null {
+  if (!closable(sid, b)) return null;
+  const x = el('span', 'tab-x', '×');
+  x.title = closeLabel(b);
+  x.setAttribute('aria-label', closeLabel(b));
+  x.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeTab(sid, b);
+  });
+  x.addEventListener('pointerdown', (e) => e.stopPropagation());
+  return x;
+}
+
+function windowMenuLabel(sid: string, b: BufferState): string {
+  if (b.type === 'channel') return `Canal ${b.name}`;
+  if (b.type === 'query') return `Privado con ${b.name}`;
+  if (b.type === 'status' && sid !== LOCAL) return `Servidor ${sessions.get(sid)?.info.name ?? ''}`;
+  return 'Ventana';
+}
+
+/** Acciones sobre una ventana: las del canal, privado o servidor, y las comunes de la ventana. */
+function windowActions(sid: string, b: BufferState): MenuItem[] {
+  const here = (text: string) => () => runIn(sid, b.name, text);
+  const s = sessions.get(sid);
+  const wlog = () => winOf(sid, b.name)?.log;
+  const items: MenuItem[] = [];
+  if (b.type === 'channel') {
+    items.push(
+      ['Modos y tema…', () => openChanCentral(sid, b.name)],
+      ['Entradas y salidas', joinPartItems(sid, b.name)],
+      ['Ver quién hay (/names)', here(`/names ${b.name}`)],
+      ['Volver a entrar', here(`/cycle ${b.name}`)],
+      null,
+    );
+  } else if (b.type === 'query') {
+    items.push(
+      ['Información (whois)', here(`/whois ${b.name}`)],
+      ['CTCP', [
+        ['Ping (lag)', here(`/ctcp ${b.name} PING ${Date.now()}`)],
+        ['Versión del cliente', here(`/ctcp ${b.name} VERSION`)],
+        ['Hora', here(`/ctcp ${b.name} TIME`)],
+      ]],
+      ['DCC', [
+        ['Enviar archivo…', () => window.onda.invoke('dcc:send', sid, b.name)],
+        ['Chat directo', () => window.onda.invoke('dcc:chat', sid, b.name)],
+      ]],
+      [isIgnored(b.name) ? 'Dejar de ignorar' : 'Ignorar', here(`/${isIgnored(b.name) ? 'unignore' : 'ignore'} ${b.name}`)],
+      null,
+    );
+  } else if (b.type === 'status' && sid !== LOCAL && s) {
+    const on = s.info.state === 'connected';
+    items.push(
+      ...(on ? ([
+        ['Lista de canales…', here('/list')],
+        ['Mensaje del día (MOTD)', here('/motd')],
+        ['Entrar en un canal…', ask('Entrar en un canal', [{ label: 'Canal', value: '#' }], ([c]) => runIn(sid, b.name, `/join ${c}`))],
+      ] as MenuItem[]) : []),
+      ['Servidores…', () => openServers()],
+      [on ? 'Desconectar' : 'Reconectar', here(on ? '/disconnect' : '/reconnect')],
+      null,
+    );
+  }
+  items.push(
+    ['Copiar toda la conversación', () => {
+      const text = [...(wlog()?.querySelectorAll<HTMLElement>('.row') ?? [])].map((r) => r.dataset.plain ?? '').filter(Boolean).join('\n');
+      void window.onda.invoke('clipboard:write', text);
+    }],
+    ['Seleccionar todo', () => {
+      const log = wlog();
+      if (!log) return;
+      const range = document.createRange();
+      range.selectNodeContents(log);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    }],
+    ['Buscar…', () => {
+      activate(sid, b.name);
+      $('btn-find').click();
+    }],
+    ['Limpiar la ventana', here('/clear')],
+  );
+  if (closable(sid, b)) items.push(null, [closeLabel(b), () => closeTab(sid, b)]);
+  return items;
+}
+
+function ask(title: string, fields: AskField[], then: (v: string[]) => void): () => void {
+  return () => void askFields(title, fields).then((v) => v && then(v));
 }
 
 let findQuery = '';
@@ -519,9 +694,8 @@ function setChannelJoinParts(sid: string, channel: string, mode: JoinPartMode | 
 
 function joinPartItems(sid: string, channel: string): MenuItem[] {
   const own = st.settings.joinPartsByChannel?.[chanKey(sid, channel)];
-  const tick = (on: boolean, label: string) => (on ? '✓ ' : '\u2003 ') + '\u2003' + label;
+  const tick = (on: boolean, label: string) => (on ? '✓ ' : '\u2003 ') + label;
   return [
-    ['Entradas y salidas en este canal', null],
     ...JOIN_PART_MODES.map((m): MenuItem => [tick(own === m, JOIN_PART_LABELS[m]), () => setChannelJoinParts(sid, channel, m)]),
     [tick(!own, `Como en el resto (${JOIN_PART_LABELS[st.settings.joinParts ?? 'all'].toLowerCase()})`), () => setChannelJoinParts(sid, channel, null)],
   ];
@@ -547,7 +721,18 @@ function lineRow(b: BufferState, line: Line): HTMLElement {
       const tag = el('span', 'net-tag', relay.network);
       tag.dataset.net = relay.network.toLowerCase();
       nick.append(tag);
-    } else nick.addEventListener('click', (e) => void nickMenu(e.clientX, e.clientY, line.nick!));
+    } else {
+      nick.title = `${line.nick} · doble clic: conversación privada · clic derecho: acciones`;
+      nick.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        openQuery(st.active.sid, line.nick!);
+      });
+      nick.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void nickMenu(e.clientX, e.clientY, line.nick!, st.active.sid, st.active.buffer);
+      });
+    }
     row.append(nick);
   }
   const body = el('span', 'body');
@@ -696,6 +881,7 @@ function onUi(ev: UiEvent): void {
     case 'topic': {
       const b = getBuffer(ev.sid, ev.buffer);
       if (b) b.topic = ev.topic;
+      rememberTopic(ev.sid, ev.buffer, ev.topic);
       renderHeader(winOf(ev.sid, ev.buffer));
       break;
     }
@@ -735,6 +921,19 @@ function onUi(ev: UiEvent): void {
     case 'chanlist':
       chanLists.set(ev.sid, ev.channels);
       if (listSid === ev.sid) renderChanList();
+      break;
+    case 'chanlist:progress':
+      chanListProgress(ev.sid, ev.count);
+      break;
+    case 'chanlist:error':
+      chanListError(ev.sid, ev.text);
+      break;
+    case 'chancentral:open':
+      openChanCentral(ev.sid, ev.channel);
+      break;
+    case 'chanmodes':
+    case 'modelist':
+      chanCentralEvent(ev);
       break;
     case 'dcc':
       dccs.set(ev.dcc.id, ev.dcc);
@@ -871,11 +1070,10 @@ document.addEventListener('contextmenu', (e) => {
 });
 
 document.addEventListener('click', (e) => {
-  const menu = $('context-menu');
-  if (!menu.hidden && !menu.contains(e.target as Node) && !(e.target as HTMLElement).closest('.nick-row, .row .nick')) menu.hidden = true;
+  if (!$('context-menu').hidden && !inMenu(e.target)) hideMenu();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') $('context-menu').hidden = true;
+  if (e.key === 'Escape') hideMenu();
   // Alt+flechas: cambiar de ventana
   if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     e.preventDefault();
@@ -1002,6 +1200,11 @@ function menuItems(name: string): MenuItem[] {
         ['Lista de canales…', click('btn-list')],
         null,
         ['Salir de este canal', () => send('/part')],
+        ['Modos y tema del canal…', () => {
+          const b = activeBuffer();
+          if (b?.type === 'channel') openChanCentral(st.active.sid, b.name);
+          else send('/channel');
+        }],
         ['Cambiar el tema…', () => insertText('/topic ')],
         ['Ver quién hay (/names)', () => send('/names')],
         null,
