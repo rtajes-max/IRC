@@ -199,10 +199,9 @@ function row(menu: HTMLElement, it: MenuItemObj, level: number): HTMLElement {
   const reason = typeof it.disabled === 'string' ? it.disabled : '';
   const hint = reason || it.hint;
   if (hint) {
-    const h = el('span', 'mi-hint', hint);
-    h.id = `menu-d${++uid}`;
-    right.append(h);
-    b.setAttribute('aria-describedby', h.id);
+    right.append(el('span', 'mi-hint', hint));
+    // Descripción en texto: con aria-describedby hacia la pista (oculta), Chromium la metía también en el nombre.
+    b.setAttribute('aria-description', hint);
   }
   if (it.key) {
     right.append(el('kbd', 'menu-key', it.key));

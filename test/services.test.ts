@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AppCore } from '../src/core/app';
 import {
-  SERVICE_PRESETS, detectServices, fillServiceCommand, parseServiceMenu, presetById, serviceCommandUsable, servicePrompts,
+  SERVICE_PRESETS, detectServices, fillServiceCommand, isServiceBot, maskServiceSecret, parseServiceMenu, presetById, serviceCommandUsable, servicePrompts,
 } from '../src/core/services';
 import { UiEvent } from '../src/core/types';
 import { waitFor } from './helpers';
@@ -94,5 +94,25 @@ describe('servicios de cada red', () => {
     ]));
     app.shutdown();
     srv.close();
+  });
+});
+
+describe('órdenes a los bots de servicios', () => {
+  it('reconoce los bots del perfil y cualquier *Serv', () => {
+    const bots = presetById('hispano').bots;
+    expect(isServiceBot('CHaN', bots)).toBe(true);
+    expect(isServiceBot('nickserv', presetById('anope').bots)).toBe(true);
+    expect(isServiceBot('NickServ@services.dal.net', {})).toBe(true);
+    expect(isServiceBot('Q', presetById('quakenet').bots)).toBe(true);
+    expect(isServiceBot('ana', bots)).toBe(false);
+    expect(isServiceBot('X', presetById('anope').bots)).toBe(false);
+  });
+  it('el eco no enseña contraseñas', () => {
+    expect(maskServiceSecret('IDENTIFY secreto')).toBe('IDENTIFY ••••••');
+    expect(maskServiceSecret('identify cuenta secreto')).toBe('identify ••••••');
+    expect(maskServiceSecret('REGISTER clave yo@correo.es')).toBe('REGISTER ••••••');
+    expect(maskServiceSecret('SET PASSWORD nueva')).toBe('SET PASSWORD ••••••');
+    expect(maskServiceSecret('OP #noia ana')).toBe('OP #noia ana');
+    expect(maskServiceSecret('INFO ana')).toBe('INFO ana');
   });
 });

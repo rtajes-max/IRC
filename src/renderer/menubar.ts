@@ -138,6 +138,7 @@ export function barMenu(name: BarMenu, c: BarContext): MenuItem[] {
         { label: '&Claro', radio: true, checked: c.theme === 'light', group: 'Aspecto', run: run('theme', 'light') },
         { label: '&Oscuro', radio: true, checked: c.theme === 'dark', group: 'Aspecto', run: run('theme', 'dark') },
         { label: 'Cl&ásico (mIRC)', radio: true, checked: c.theme === 'classic', group: 'Aspecto', run: run('theme', 'classic') },
+        null, // las casillas no son un cuarto tema: van aparte de los radios
         { label: 'Texto co&mpacto (estilo IRC)', checked: c.compact, run: run('compact') },
         { label: 'Mostrar la &hora', checked: c.showTimestamps, run: run('timestamps') },
         null,

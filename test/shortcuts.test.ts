@@ -196,7 +196,11 @@ describe('barra de menús', () => {
 
   it('Ver cabe en 16 filas y tiene los temas como radios arriba', () => {
     const ver = barMenu('ver', ctx());
-    expect(ver.length).toBeLessThanOrEqual(16);
+    expect(ver.filter(Boolean).length).toBeLessThanOrEqual(16); // los separadores no son filas
+    // Las casillas no van pegadas a los radios del tema (no parecen un cuarto tema).
+    const i = ver.findIndex((x) => /Clásico/.test(parseLabel(normalizeItem(x)?.label ?? '').text));
+    expect(i).toBeGreaterThan(0);
+    expect(ver[i + 1]).toBeNull();
     const radios = ver.map((i) => normalizeItem(i)).filter((i) => i?.radio);
     expect(radios.map((r) => parseLabel(r!.label).text)).toEqual(['Claro', 'Oscuro', 'Clásico (mIRC)']);
     expect(radios.filter((r) => r!.checked)).toHaveLength(1);

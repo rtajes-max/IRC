@@ -138,7 +138,7 @@ button {
 button:hover { box-shadow: var(--raise-hover); filter: brightness(1.03); }
 button:active { box-shadow: var(--press); transform: translateY(2px); filter: brightness(0.97); background: linear-gradient(var(--btn-bottom), var(--btn-top)); }
 button:disabled { opacity: 0.55; cursor: default; box-shadow: none; transform: none; filter: none; }
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+button:focus-visible, button.kbd-focus:focus, input:focus-visible, input.kbd-focus:focus, textarea:focus-visible, textarea.kbd-focus:focus, select:focus-visible, select.kbd-focus:focus, [tabindex]:focus-visible, .kbd-focus:focus {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -231,15 +231,15 @@ body.status-top #statusbar { order: 15; }
 body.tb-text #toolbar .tb:not(.tb-drop) { width: auto; gap: 6px; padding: 0 10px; }
 body.tb-text #toolbar .tb-text { display: inline; font-size: 0.9em; white-space: nowrap; }
 /* Etiqueta emergente con el atajo: con el ratón encima y también con el foco del teclado. */
-#toolbar .tb[data-tip]:hover::after, #toolbar .tb[data-tip]:focus-visible::after {
+#toolbar .tb[data-tip]:hover::after, #toolbar .tb[data-tip]:focus-visible::after, #toolbar .tb[data-tip].kbd-focus:focus::after {
   content: attr(data-tip); position: absolute; top: calc(100% + 7px); left: 50%; transform: translateX(-50%);
   padding: 3px 9px; border-radius: 6px; background: var(--text); color: var(--panel); font-size: 12px; font-weight: 500;
   white-space: nowrap; pointer-events: none; z-index: 60; box-shadow: 0 3px 10px var(--drop);
 }
-#toolbar .tb.tip-start[data-tip]:hover::after, #toolbar .tb.tip-start[data-tip]:focus-visible::after { left: 0; transform: none; }
-#toolbar .tb.tip-end[data-tip]:hover::after, #toolbar .tb.tip-end[data-tip]:focus-visible::after { left: auto; right: 0; transform: none; }
+#toolbar .tb.tip-start[data-tip]:hover::after, #toolbar .tb.tip-start[data-tip]:focus-visible::after, #toolbar .tb.tip-start[data-tip].kbd-focus:focus::after { left: 0; transform: none; }
+#toolbar .tb.tip-end[data-tip]:hover::after, #toolbar .tb.tip-end[data-tip]:focus-visible::after, #toolbar .tb.tip-end[data-tip].kbd-focus:focus::after { left: auto; right: 0; transform: none; }
 @media (forced-colors: active) {
-  #toolbar .tb[data-tip]:hover::after, #toolbar .tb[data-tip]:focus-visible::after { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+#toolbar .tb[data-tip]:hover::after, #toolbar .tb[data-tip]:focus-visible::after, #toolbar .tb[data-tip].kbd-focus:focus::after { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
 }
 
 #switchbar { display: flex; flex-wrap: wrap; gap: 5px 5px; padding: 5px 8px 8px; }
@@ -261,7 +261,7 @@ body.status-top #statusbar { border-top: 0; border-bottom: 1px solid var(--btn-e
 #statusbar > button:not(#sb-note) { padding: 1px 9px; border: 1px solid transparent; border-radius: 999px; background: var(--panel-2); box-shadow: var(--well); color: inherit; font-size: 1em; }
 #statusbar > button:not(#sb-note):hover { border-color: var(--btn-edge); filter: none; }
 #statusbar > button:not(#sb-note):active { transform: none; }
-#statusbar > button:focus-visible { outline-offset: 0; }
+#statusbar > button:focus-visible, #statusbar > button.kbd-focus:focus { outline-offset: 0; }
 #sb-nick { color: var(--text); }
 #sb-live { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
 #sb-clock { font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
@@ -351,8 +351,11 @@ body.status-top #statusbar { border-top: 0; border-bottom: 1px solid var(--btn-e
 .win-topic { flex: 1; min-width: 0; color: var(--muted); font-size: 0.92em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .win-topic[tabindex] { cursor: text; border-radius: 6px; padding: 1px 4px; }
 .win-topic.empty { font-style: italic; }
-.win-topic[tabindex]:focus-visible { outline-offset: 0; }
-.log:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.win-topic[tabindex]:focus-visible, .win-topic[tabindex].kbd-focus:focus { outline-offset: 0; }
+.log:focus-visible, .log.kbd-focus:focus { outline: 2px solid var(--accent); outline-offset: -3px; }
+/* Línea de la conversación recorrida con las flechas (Mayús+F10 abre su menú). */
+.log .row:focus { outline: none; }
+.log .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .win-btn { flex: none; width: 24px; height: 24px; padding: 0; border-radius: 50%; font-size: 13px; line-height: 1; color: var(--muted); box-shadow: inset 0 1px 0 var(--shine), 0 1px 0 var(--btn-edge-deep), 0 2px 3px var(--drop-soft); }
 .win-btn:active { transform: translateY(1px); }
 .win-btn:hover { color: var(--text); }
@@ -367,8 +370,8 @@ body.status-top #statusbar { border-top: 0; border-bottom: 1px solid var(--btn-e
 .nick-row:hover { border-color: var(--btn-edge); background: linear-gradient(var(--btn-top), var(--btn-bottom)); box-shadow: var(--raise); filter: none; }
 .nick-row.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .nick-row .pfx { display: inline-block; width: 1em; color: var(--join); font-weight: 700; }
-.nick-row[role=option]:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
-.nick-row.selected:focus-visible { outline-color: var(--accent-deep, var(--accent)); }
+.nick-row[role=option]:focus-visible, .nick-row[role=option].kbd-focus:focus { outline: 2px solid var(--text); outline-offset: -2px; }
+.nick-row.selected:focus-visible, .nick-row.selected.kbd-focus:focus { outline-color: var(--accent-deep, var(--accent)); }
 /* Nick ignorado: atenuado y con ⦸ (el lector lo oye como «ignorado» en su nombre). */
 .nick-row.ignored .nick-name { opacity: 0.55; text-decoration: line-through; }
 .nick-row .ign-mark { margin-left: 4px; color: var(--muted); }
@@ -699,7 +702,17 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 18px 0
   .mi-hint, .menu-key, .mi-arrow, .menu-title { color: CanvasText; }
   .tab-x { color: ButtonText; }
   .tab-x:hover { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  /* Los elementos de menú no son botones con borde: fila lisa, y el resaltado con Highlight. */
+  :is(#context-menu, .context-menu) .mi { forced-color-adjust: none; background: Canvas; color: CanvasText; border-color: Canvas; }
+  /* Selección de la lista de nicks y pestaña activa: el fondo se anula en este modo, así que van con Highlight. */
+  .nick-row.selected, .nick-row[aria-selected='true'] { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .nick-row.selected *, .nick-row[aria-selected='true'] * { color: HighlightText; }
+  #switchbar .sw.active, #tree .item.active { forced-color-adjust: none; background: Highlight; color: HighlightText; border: 2px solid CanvasText; }
+  #switchbar .sw.active *, #tree .item.active * { color: HighlightText; }
 }
+/* Fieldset desactivado (Modos y tema sin @) y campos de solo lectura: se ve que no se pueden tocar. */
+.cc-modes:disabled label { opacity: 0.6; }
+input[readonly]:not([type='checkbox']):not([type='radio']) { background: var(--panel-2); color: var(--muted); box-shadow: none; }
 
 /* ------------------------------------------------------------ Modos y tema del canal */
 #dlg-chan .warn { margin: -6px 0 12px; color: var(--error); }

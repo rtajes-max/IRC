@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  MenuItem, accessKeyConflicts, ariaKeys, fold, inTriangle, literal, normalizeItem, parseLabel, placeBox, typeahead,
+  MenuItem, accessKeyConflicts, ariaKeys, autoAccessKeys, fold, inTriangle, literal, normalizeItem, parseLabel, placeBox, typeahead,
 } from '../src/renderer/menu-model';
 
 describe('modelo de menú', () => {
@@ -101,5 +101,36 @@ describe('modelo de menú', () => {
     // en un punto: se voltea si no cabe y nunca se sale
     expect(placeBox(200, 300, 1280, 800, { x: 1200, y: 700 })).toEqual({ left: 1000, top: 400 });
     expect(placeBox(200, 2000, 1280, 800, { x: 10, y: 10 })).toEqual({ left: 10, top: 4 });
+  });
+});
+
+describe('letras de acceso automáticas (menús de servicios y scripts)', () => {
+  it('pone una letra distinta a cada elemento, respeta las que hay y entra en los submenús', () => {
+    const run = () => 0;
+    const items: MenuItem[] = [
+      ['Dar op', run], ['Quitar op', run], ['Dar voz', run], ['Quitar voz', run], null,
+      { label: '&Expulsar…', run }, ['Expulsar sin motivo', run], ['Vetar…', run],
+      ['Acceso en el canal', [['Op automático', run], ['Voz automática', run], ['Quitar op automático', run]]],
+      ['Información de su nick', run], ['Enviarle un memo…', run],
+    ];
+    const out = autoAccessKeys(items);
+    expect(accessKeyConflicts(out)).toEqual([]);
+    const keys = out.map((it) => (it ? parseLabel(normalizeItem(it)!.label).key : '-'));
+    expect(keys.slice(0, 4)).toEqual(['d', 'q', 'v', 'u']);
+    expect(keys[5]).toBe('e'); // la que ya traía
+    expect(out.every((it) => !it || parseLabel(normalizeItem(it)!.label).key)).toBe(true);
+    const sub = normalizeItem(out[8])!.items as MenuItem[];
+    expect(sub.every((it) => parseLabel(normalizeItem(it)!.label).key)).toBe(true);
+    expect(normalizeItem(out[0])!.run).toBe(run);
+  });
+  it('todos los menús de servicios de las redes quedan sin letras repetidas', async () => {
+    const { SERVICE_PRESETS, parseServiceMenu } = await import('../src/core/services');
+    for (const p of SERVICE_PRESETS) {
+      for (const which of ['user', 'channel', 'server'] as const) {
+        const conv = (list: ReturnType<typeof parseServiceMenu>): MenuItem[] =>
+          list.map((e) => (!e ? null : e.children ? [e.label, conv(e.children)] : [e.label, () => 0]));
+        expect(accessKeyConflicts(autoAccessKeys(conv(parseServiceMenu(p[which]))))).toEqual([]);
+      }
+    }
   });
 });

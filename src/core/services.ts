@@ -332,3 +332,21 @@ export function serviceCommandUsable(command: string, vars: { bots: Partial<Reco
   }
   return true;
 }
+
+/** ¿Es `target` un bot de servicios de la red (los del perfil, o cualquier *Serv)? Admite «NickServ@services.red». */
+export function isServiceBot(target: string, bots: Partial<Record<ServiceRole, string>>): boolean {
+  const name = target.split('@')[0]!.toLowerCase();
+  if (!name) return false;
+  return Object.values(bots).some((b) => !!b && b.toLowerCase() === name) || /^[a-z]+serv$/i.test(name);
+}
+
+/**
+ * Texto de una orden a un bot de servicios tal como se enseña (eco «-> *NickServ* …»): sin la contraseña de
+ * IDENTIFY, REGISTER, LOGIN, AUTH, GHOST, RECOVER, RELEASE, REGAIN, DROP ni SET PASSWORD.
+ */
+export function maskServiceSecret(text: string): string {
+  const set = /^(\s*SET\s+PASSWORD\s+)\S.*$/i.exec(text);
+  if (set) return set[1] + '••••••';
+  const m = /^(\s*(?:IDENTIFY|ID|LOGIN|AUTH|REGISTER|GHOST|RECOVER|RELEASE|REGAIN|DROP)\b)(\s+\S.*)?$/i.exec(text);
+  return m ? m[1] + (m[2] ? ' ••••••' : '') : text;
+}

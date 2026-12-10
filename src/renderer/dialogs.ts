@@ -20,6 +20,38 @@ document.querySelectorAll<HTMLButtonElement>('dialog .close').forEach((b) =>
   }),
 );
 
+/**
+ * El foco no se pierde dentro de un diálogo: un clic en una zona que no se puede enfocar (título, texto, fondo)
+ * o el segundo clic de un doble clic que abrió el diálogo no se lo quitan al campo, así que Intro sigue aceptando.
+ * Si aun así el foco cae en el propio <dialog>, vuelve al último control que lo tuvo (o al primero).
+ */
+const CONTROLS = 'input, textarea, select, button, a[href], label, summary, [tabindex], [contenteditable]';
+const lastInDialog = new WeakMap<HTMLDialogElement, HTMLElement>();
+function firstControl(d: HTMLDialogElement): HTMLElement | null {
+  return [...d.querySelectorAll<HTMLElement>('input, textarea, select, button, [tabindex]:not([tabindex="-1"])')]
+    .find((x) => !(x as HTMLInputElement).disabled && x.getClientRects().length > 0) ?? null;
+}
+document.querySelectorAll('dialog').forEach((d) => {
+  d.addEventListener('focusin', (e) => {
+    const t = e.target as HTMLElement;
+    if (t !== d) lastInDialog.set(d, t);
+  });
+  d.addEventListener('mousedown', (e) => {
+    const t = e.target as HTMLElement;
+    if (t !== d && t.closest(CONTROLS)) return;
+    // La barra de desplazamiento de una lista sigue funcionando.
+    if (t !== d && t.scrollHeight > t.clientHeight && e.offsetX >= t.clientWidth) return;
+    e.preventDefault();
+  });
+});
+document.addEventListener('focusin', (e) => {
+  const d = e.target;
+  if (!(d instanceof HTMLDialogElement) || !d.open) return;
+  const last = lastInDialog.get(d);
+  const to = last && last.isConnected && d.contains(last) && !(last as HTMLInputElement).disabled && last.getClientRects().length ? last : firstControl(d);
+  to?.focus();
+});
+
 /** Momento en que se cerró el último diálogo: evita que el final de un doble clic caiga en lo que hay debajo. */
 let lastDialogClose = -Infinity;
 document.querySelectorAll('dialog').forEach((d) => d.addEventListener('close', () => (lastDialogClose = performance.now())));

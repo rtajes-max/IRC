@@ -100,6 +100,38 @@ export function accessKeyConflicts(items: MenuItem[], path = ''): string[] {
   return out;
 }
 
+/**
+ * Pone letra de acceso a los elementos que no la tienen (menús que vienen de fuera: servicios de la red,
+ * scripts), sin repetir ninguna del mismo nivel: primero la inicial de una palabra libre y, si no, cualquier
+ * letra libre de la etiqueta. Respeta las que ya traen `&`. Entra en los submenús ya cargados.
+ */
+export function autoAccessKeys(items: MenuItem[]): MenuItem[] {
+  const objs = items.map((raw) => normalizeItem(raw));
+  const used = new Set<string>();
+  for (const it of objs) if (it && !it.header) {
+    const k = parseLabel(it.label).key;
+    if (k) used.add(k);
+  }
+  return objs.map((it) => {
+    if (!it) return null;
+    const keep = Array.isArray(it.items) ? { ...it, items: autoAccessKeys(it.items) } : it;
+    if (it.header || parseLabel(it.label).key) return keep;
+    // Posiciones candidatas en la etiqueta (sin escapar `&&`): iniciales de palabra y luego el resto.
+    const text = it.label;
+    const starts: number[] = [];
+    const rest: number[] = [];
+    for (let i = 0; i < text.length; i++) {
+      if (!/[\p{L}\d]/u.test(text[i]!) || text[i] === '&') continue;
+      if (i > 0 && text[i - 1] === '&') continue;
+      (i === 0 || /[\s(‹/-]/.test(text[i - 1]!) ? starts : rest).push(i);
+    }
+    const at = [...starts, ...rest].find((i) => !used.has(fold(text[i]!)));
+    if (at === undefined) return keep;
+    used.add(fold(text[at]!));
+    return { ...keep, label: text.slice(0, at) + '&' + text.slice(at) };
+  });
+}
+
 export interface TypeaheadEntry {
   label: string;
   disabled?: boolean;

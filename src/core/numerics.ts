@@ -12,7 +12,24 @@ export interface NumericView {
   where: 'active' | 'channel' | 'status';
   channel?: string;
   text: string;
+  /** Cómo se pinta: 'info' (texto normal, no monoespaciado) o 'error'. Por defecto, respuesta del servidor. */
+  kind?: 'info' | 'error';
 }
+
+/** Errores frecuentes del servidor, en español llano (el texto original del servidor va en inglés). */
+const ERRORS: Record<string, (p: string[]) => { text: string; channel?: string }> = {
+  '401': (p) => ({ text: `${p[1]} no está conectado ahora mismo (no hay nadie con ese nick).` }),
+  '403': (p) => ({ text: `No existe el canal ${p[1]}.` }),
+  '404': (p) => ({ text: `No puedes escribir en ${p[1]}: el canal es moderado o te han vetado.`, channel: p[1] }),
+  '441': (p) => ({ text: `${p[1]} no está en ${p[2]}.`, channel: p[2] }),
+  '442': (p) => ({ text: `No estás en ${p[1]}.`, channel: p[1] }),
+  '443': (p) => ({ text: `${p[1]} ya está en ${p[2]}.`, channel: p[2] }),
+  '471': (p) => ({ text: `No puedes entrar en ${p[1]}: está lleno.` }),
+  '473': (p) => ({ text: `No puedes entrar en ${p[1]}: solo se entra con invitación.` }),
+  '474': (p) => ({ text: `No puedes entrar en ${p[1]}: estás vetado.` }),
+  '475': (p) => ({ text: `No puedes entrar en ${p[1]}: hace falta la clave.` }),
+  '482': (p) => ({ text: `No eres operador de ${p[1]}: el servidor ha rechazado el cambio (necesitas @).`, channel: p[1] }),
+};
 
 /** Respuestas de WHOIS y WHOWAS. */
 const WHOIS = new Set([
@@ -92,13 +109,18 @@ export function describeNumeric(msg: IrcMessage): NumericView | null {
     }
     return { where: 'active', text };
   }
+  const err = ERRORS[msg.command];
+  if (err && p[1]) {
+    const e = err(p);
+    return e.channel ? { where: 'channel', channel: e.channel, text: e.text, kind: 'error' } : { where: 'active', text: e.text, kind: 'error' };
+  }
   switch (msg.command) {
     case '333':
-      return { where: 'channel', channel: nick, text: `Tema puesto por ${(p[2] ?? '').split('!')[0]} el ${when(p[3] ?? '')}` };
+      return { where: 'channel', channel: nick, text: `Tema puesto por ${(p[2] ?? '').split('!')[0]} el ${when(p[3] ?? '')}`, kind: 'info' };
     case '329':
-      return { where: 'channel', channel: nick, text: `Canal creado el ${when(p[2] ?? '')}` };
+      return { where: 'channel', channel: nick, text: `Canal creado el ${when(p[2] ?? '')}`, kind: 'info' };
     case '324':
-      return { where: 'channel', channel: nick, text: `Modos del canal: ${p.slice(2).join(' ')}` };
+      return { where: 'channel', channel: nick, text: `Modos del canal: ${p.slice(2).join(' ')}`, kind: 'info' };
   }
   return null;
 }

@@ -793,7 +793,7 @@ alias saludo { me saluda a $1 con $2- }`);
     expect(lines(user, STATUS).some((l) => l.kind === 'error' && l.text.includes('no es un canal'))).toBe(true);
 
     user.input(sidU, '#juegos', '/kick robot fuera');
-    await waitFor(() => lines(user, '#juegos').some((l) => l.kind === 'error' && /privileg|operator/i.test(l.text)), 'error del servidor visible en el canal');
+    await waitFor(() => lines(user, '#juegos').some((l) => l.kind === 'error' && /privileg|operator|No eres operador/i.test(l.text)), 'error del servidor visible en el canal');
   });
 
   it('envía un archivo por DCC solo tras aceptarlo el receptor', async () => {

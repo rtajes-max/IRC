@@ -305,6 +305,11 @@ function ensureWin(sid: string, b: BufferState): Win {
     e.preventDefault();
     const { clientX, clientY } = e;
     const opts = menuFrom(e, { label: 'Conversación' });
+    // Mayús+F10 con el foco en la conversación entera: el menú sale arriba a la izquierda de ella, no en su borde inferior.
+    if (opts.byKeyboard && document.activeElement === wlog) {
+      const r = wlog.getBoundingClientRect();
+      opts.anchor = new DOMRect(r.left + 12, r.top + 8, 0, 0);
+    }
     const selection = window.getSelection()?.toString() ?? '';
     const link = t.closest('a') as HTMLAnchorElement | null;
     const row = t.closest('.row') as HTMLElement | null;
@@ -322,11 +327,42 @@ function ensureWin(sid: string, b: BufferState): Win {
         case 'mention': return who && mention(w, who);
       }
     };
-    const items = logMenuItems({ run, win: winContext(sid, cur), selection: !!selection, line: !!row?.dataset.plain, link: !!link, mention: who });
+    // En un privado solo hay dos personas: «Mencionar» no tiene sentido.
+    const items = logMenuItems({ run, win: winContext(sid, cur), selection: !!selection, line: !!row?.dataset.plain, link: !!link, mention: cur.type === 'channel' ? who : undefined });
     // Popups de los scripts para canal, privado o estado
     const extra = await scriptItems();
     if (extra.length) items.push(null, ...extra);
     showMenu(clientX, clientY, items, opts);
+  });
+  // Con el teclado, las líneas se recorren con ↑/↓ (Inicio/Fin, RePág/AvPág) y Mayús+F10 abre el menú de la
+  // línea (Copiar esta línea, Mencionar…). Esc vuelve a la conversación entera.
+  wlog.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    const rows = [...wlog.querySelectorAll<HTMLElement>(':scope > .row')];
+    if (!rows.length) return;
+    const curRow = (document.activeElement instanceof HTMLElement ? document.activeElement.closest('.row') : null) as HTMLElement | null;
+    const i = curRow && wlog.contains(curRow) ? rows.indexOf(curRow) : -1;
+    let to: number;
+    switch (e.key) {
+      case 'ArrowUp': to = i < 0 ? rows.length - 1 : Math.max(0, i - 1); break;
+      case 'ArrowDown': if (i < 0) return; to = Math.min(rows.length - 1, i + 1); break;
+      case 'PageUp': to = i < 0 ? rows.length - 1 : Math.max(0, i - 10); break;
+      case 'PageDown': if (i < 0) return; to = Math.min(rows.length - 1, i + 10); break;
+      case 'Home': to = 0; break;
+      case 'End': to = rows.length - 1; break;
+      case 'Escape':
+        if (i < 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        wlog.focus();
+        return;
+      default: return;
+    }
+    e.preventDefault();
+    const r = rows[to]!;
+    r.tabIndex = -1;
+    r.focus({ preventScroll: true });
+    r.scrollIntoView({ block: 'nearest' });
   });
   // Doble clic en la conversación de un canal: ventana de modos y tema (como la «Channel Central» de mIRC).
   wlog.addEventListener('dblclick', (e) => {
@@ -425,6 +461,7 @@ function renderTree(): void {
       row.addEventListener('keydown', (e) => {
         if (e.key === 'Delete' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
           e.preventDefault();
+          closingFrom = { bar: 'tree', at: performance.now() };
           void closeTab(s.info.sid, b);
         }
       });
@@ -436,6 +473,20 @@ function renderTree(): void {
   // El foco sigue en la misma pestaña o, si se ha cerrado, en la activa.
   if (had) (tabById(tree, had) ?? tree.querySelector<HTMLElement>('.item.active'))?.focus({ preventScroll: true });
   renderSwitchbar();
+}
+
+/** Supr sobre una pestaña: al cerrarse, el foco se queda en la barra (en la pestaña vecina que pasa a activa). */
+let closingFrom: { bar: 'tree' | 'switchbar'; at: number } | null = null;
+
+/** Activa la ventana anterior tras cerrar una; si se cerró con Supr desde una barra, el foco sigue en ella. */
+function activateAfterClose(to: { sid: string; buffer: string }): void {
+  const from = closingFrom && performance.now() - closingFrom.at < 5000 ? closingFrom.bar : null;
+  closingFrom = null;
+  activate(to.sid, to.buffer, !from);
+  if (!from) return;
+  const tab = document.querySelector<HTMLElement>(from === 'tree' ? '#tree .item.active' : '#switchbar .sw.active');
+  tab?.focus();
+  if (document.activeElement !== tab) input.focus();
 }
 
 /**
@@ -485,6 +536,7 @@ function renderSwitchbar(): void {
       else if (e.key === 'End') to = tabs.length - 1;
       else if (e.key === 'Delete' && !e.shiftKey) {
         e.preventDefault();
+        closingFrom = { bar: 'switchbar', at: performance.now() };
         void closeTab(sid, b);
         return;
       }
@@ -533,6 +585,7 @@ function renderNicks(w: Win | undefined = winOf(st.active.sid, st.active.buffer)
   const pane = w.nicks;
   // Si el foco estaba en la lista, vuelve al mismo nick tras repintar (p. ej. al darle op desde su menú).
   const hadFocus = pane.contains(document.activeElement);
+  const before = [...pane.querySelectorAll<HTMLElement>('.nick-row[role=option]')].map((r) => r.dataset.nick ?? '');
   pane.hidden = !b || b.type !== 'channel';
   pane.replaceChildren();
   if (!b || b.type !== 'channel') return;
@@ -546,7 +599,12 @@ function renderNicks(w: Win | undefined = winOf(st.active.sid, st.active.buffer)
   // La selección y el foco itinerante sobreviven a los repintados mientras los nicks sigan en el canal.
   const present = new Map(b.nicks.map((n) => [key(n.nick), n.nick]));
   for (const k of [...w.sel]) if (!present.has(k)) w.sel.delete(k);
-  if (w.cursor && !present.has(key(w.cursor))) w.cursor = undefined;
+  // Si se va el nick del foco (expulsado, sale), el foco pasa a su vecino de abajo (o de arriba), no al primero.
+  if (w.cursor && !present.has(key(w.cursor))) {
+    const i = before.findIndex((n) => key(n) === key(w.cursor!));
+    const next = i < 0 ? undefined : [...before.slice(i + 1), ...before.slice(0, i).reverse()].find((n) => present.has(key(n)));
+    w.cursor = next ? present.get(key(next)) : undefined;
+  }
   if (w.anchor && !present.has(key(w.anchor))) w.anchor = undefined;
   const cursor = key(w.cursor ?? [...w.sel].map((k) => present.get(k)).find(Boolean) ?? b.nicks[0]?.nick ?? '');
   for (const n of b.nicks) {
@@ -851,7 +909,7 @@ async function nickMenu(x: number, y: number, who: string | string[], sid = st.a
         };
         // Mayús+clic: sin preguntar, con el motivo de Ajustes.
         if (e?.shiftKey) return done();
-        return ask(`Expulsar a ${who2} de ${chan}`, [{ label: 'Motivo', value: kickReason, placeholder: 'sin motivo' }], 'Expulsar', ([r]) => done(r));
+        return ask(`Expulsar a ${who2} de ${chan}`, [{ label: 'Motivo', value: kickReason || 'Expulsado', placeholder: 'sin motivo' }], 'Expulsar', ([r]) => done(r));
       }
       case 'kickban': {
         const done = (r = '') => {
@@ -1156,7 +1214,8 @@ function setChannelJoinParts(sid: string, channel: string, mode: JoinPartMode | 
 function lineRow(b: BufferState, line: Line): HTMLElement {
   const row = el('div', `row ${line.kind}`);
   if (findQuery && matchesFind(line)) row.classList.add('match');
-  if (line.highlight) row.classList.add('highlight');
+  // En un privado todo va dirigido a ti: el resaltado de mención no aporta nada y solo recarga la vista.
+  if (line.highlight && b.type !== 'query') row.classList.add('highlight');
   if (line.self) row.classList.add('self');
   if (line.history) row.classList.add('history');
   const d = new Date(line.time);
@@ -1266,10 +1325,8 @@ function onUi(ev: UiEvent): void {
     case 'session:remove':
       for (const w of [...wins.values()]) if (w.sid === ev.sid) removeWin(w.sid, w.name);
       sessions.delete(ev.sid);
-      if (st.active.sid === ev.sid) {
-        const to = previousWindow(ev.sid, STATUS);
-        activate(to.sid, to.buffer);
-      } else renderTree();
+      if (st.active.sid === ev.sid) activateAfterClose(previousWindow(ev.sid, STATUS));
+      else renderTree();
       break;
     case 'buffer:add':
       ensureWin(ev.sid, getBuffer(ev.sid, ev.buffer, ev.bufferType)!);
@@ -1283,10 +1340,8 @@ function onUi(ev: UiEvent): void {
       removeWin(ev.sid, ev.buffer);
       sessions.get(ev.sid)?.buffers.delete(key(ev.buffer));
       // Al salir de un canal o cerrar un privado (desde el menú, Ctrl+W, la × o /part), vuelve a la ventana anterior.
-      if (isActive(ev.sid, ev.buffer)) {
-        const to = previousWindow(ev.sid, ev.buffer);
-        activate(to.sid, to.buffer);
-      } else renderTree();
+      if (isActive(ev.sid, ev.buffer)) activateAfterClose(previousWindow(ev.sid, ev.buffer));
+      else renderTree();
       if (listSid === ev.sid && dialog('dlg-list').open) renderChanList();
       break;
     case 'buffer:clear': {
@@ -2258,6 +2313,18 @@ document.addEventListener('focusin', (e) => {
   });
 });
 
+/**
+ * Chromium no activa :focus-visible con teclas que llevan Ctrl (Ctrl+F6, alias fijo de F6), así que el anillo
+ * de foco se pinta con la clase .kbd-focus hasta que el elemento pierde el foco.
+ */
+function markKeyboardFocus(t: HTMLElement): void {
+  if (document.activeElement !== t || t.classList.contains('kbd-focus')) return;
+  t.classList.add('kbd-focus');
+  const off = () => t.classList.remove('kbd-focus');
+  t.addEventListener('blur', off, { once: true });
+  t.addEventListener('pointerdown', off, { once: true });
+}
+
 function moveZone(dir: 1 | -1): void {
   const a = document.activeElement;
   let cur = ZONES.findIndex((z) => !!a && !!z.box()?.contains(a));
@@ -2270,6 +2337,7 @@ function moveZone(dir: 1 | -1): void {
     const target = mem && box.contains(mem) && visible(mem) ? mem : ZONES[i].target(box);
     if (visible(target)) {
       target.focus();
+      markKeyboardFocus(target);
       return;
     }
   }
@@ -2397,13 +2465,10 @@ $('btn-away-menu').addEventListener('click', (e) => {
   const s = netTarget();
   buttonMenu($('btn-away-menu'), awayMenuItems(runAction, !!s?.info.away, s?.info.state === 'connected'), 'Ausencia', e);
 });
-// Modos y tema y Vetos: solo con un canal activo; en gris (aria-disabled, sin efecto) si no eres @.
-$('btn-modes').addEventListener('click', () => {
-  if ($('btn-modes').getAttribute('aria-disabled') !== 'true') runAction('chanCentral');
-});
-$('btn-bans').addEventListener('click', () => {
-  if ($('btn-bans').getAttribute('aria-disabled') !== 'true') runAction('banList');
-});
+// Modos y tema y Vetos: solo con un canal activo. Sin @ se abren igual (como el menú Canal y el doble clic),
+// pero en modo de solo lectura y avisándolo en la etiqueta.
+$('btn-modes').addEventListener('click', () => runAction('chanCentral'));
+$('btn-bans').addEventListener('click', () => runAction('banList'));
 $('btn-find').addEventListener('click', () => openFind());
 $('btn-windows').addEventListener('click', (e) => buttonMenu($('btn-windows'), windowsMenuItems(runAction, desktop.classList.contains('maxed')), 'Ventanas', e));
 
@@ -2430,9 +2495,7 @@ function renderToolbar(): void {
   for (const [id, label2, shortcut] of [['btn-modes', 'Modos y tema', 'Ctrl+M'], ['btn-bans', 'Vetos, excepciones e invitaciones', '']] as const) {
     const btn = $(id);
     btn.hidden = !chan;
-    const reason = chan && !op ? `Necesitas @ en ${chan.name}` : '';
-    if (reason) btn.setAttribute('aria-disabled', 'true');
-    else btn.removeAttribute('aria-disabled');
+    const reason = chan && !op ? `solo ver: necesitas @ en ${chan.name} para cambiarlos` : '';
     btn.dataset.tip = [label2, shortcut, reason].filter(Boolean).join(' · ');
     if (reason) btn.setAttribute('aria-description', reason);
     else btn.removeAttribute('aria-description');

@@ -11,7 +11,7 @@ import { stripFormatting } from './irc/formatting';
 import { IrcMessage, ircLower } from './irc/message';
 import { Logger } from './logs';
 import { describeNumeric } from './numerics';
-import { ServiceProfile, detectServices, presetById, serviceKey } from './services';
+import { ServiceProfile, detectServices, isServiceBot, maskServiceSecret, presetById, serviceKey } from './services';
 import { helpLines } from './help';
 import { banMask, isMask, kickLines, modeLines, modesPerLine, parseModeChanges, parsePrefix, targetsPerCommand } from './chanops';
 import { NETWORK_CATALOG } from './network-catalog';
@@ -650,8 +650,9 @@ export class AppCore extends EventEmitter implements MslHost {
       if (view) {
         // WHOIS y similares a la ventana activa de esta conexión; datos de canal a su canal.
         const here = this.active.sid === sid && s.buffers.has(ircLower(this.active.buffer)) ? this.active.buffer : STATUS;
-        const target = view.where === 'active' ? here : view.where === 'channel' && view.channel && s.buffers.has(ircLower(view.channel)) ? view.channel : STATUS;
-        this.line(sid, s.buffers.get(ircLower(target))?.name ?? STATUS, 'server', view.text);
+        const target = view.where === 'active' ? here : view.where === 'channel' && view.channel && s.buffers.has(ircLower(view.channel)) ? view.channel
+          : view.kind === 'error' ? here : STATUS;
+        this.line(sid, s.buffers.get(ircLower(target))?.name ?? STATUS, view.kind ?? 'server', view.text);
       } else if (!r.haltdef && !['353', '366'].includes(msg.command)) {
         const isError = /^[45]\d\d$/.test(msg.command);
         const target = isError && this.active.sid === sid ? this.active.buffer : STATUS;
@@ -674,6 +675,14 @@ export class AppCore extends EventEmitter implements MslHost {
       const scripted = !m.self && !m.history;
       if (scripted && this.engine.fire(event, init, true).haltdef) return;
 
+      // Órdenes a los bots de servicios (menús o /msg NickServ): como en mIRC, no abren un privado; el eco
+      // «-> *ChanServ* OP #noia ana» sale en la ventana activa (sin la contraseña).
+      if (m.self && !m.history && !isChan && m.target && !s.buffers.has(ircLower(m.target)) && isServiceBot(m.target, this.serviceProfile(s).bots)) {
+        const here = this.active.sid === sid ? s.buffers.get(ircLower(this.active.buffer))?.name ?? STATUS : STATUS;
+        const shown = maskServiceSecret(stripFormatting(m.text));
+        this.line(sid, here, 'echo', m.kind === 'notice' ? `-> -${m.target}- ${shown}` : `-> *${m.target}* ${shown}`, { time: m.time.getTime() });
+        return;
+      }
       let buffer = STATUS;
       if (isChan) buffer = this.ensureBuffer(s, m.target, 'channel').name;
       else if (m.target && (m.kind !== 'notice' || s.buffers.has(ircLower(m.target)))) buffer = this.ensureBuffer(s, m.target, 'query').name;

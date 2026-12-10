@@ -5,7 +5,7 @@ import {
 } from '../core/services';
 import { askFields } from './dialogs';
 import { $, el } from './dom';
-import { type MenuItem } from './menu-model';
+import { type MenuItem, autoAccessKeys } from './menu-model';
 import { sessions, st } from './state';
 
 /** Perfil de servicios en uso para una conexión: el personalizado o el detectado. */
@@ -45,10 +45,11 @@ export function serviceItems(
         if (out.length && out[out.length - 1] !== null) out.push(null);
       } else if (e.children) {
         const sub = build(e.children);
-        if (sub.some(Boolean)) out.push([e.label, sub]);
+        if (sub.some(Boolean)) out.push({ label: plainLabel(e.label).label, hint: plainLabel(e.label).term, items: sub });
       } else if (e.command && serviceCommandUsable(e.command, vars)) {
         const command = e.command;
-        out.push([e.label, async () => {
+        const { label, term } = plainLabel(e.label);
+        out.push({ label, hint: term ?? commandWord(command), run: async () => {
           const prompts = servicePrompts(command);
           let answers: string[] = [];
           if (prompts.length) {
@@ -57,13 +58,27 @@ export function serviceItems(
             answers = got;
           }
           for (const c of fillServiceCommand(command, { ...vars, answers })) run(c);
-        }]);
+        } });
       }
     }
     while (out.length && out[out.length - 1] === null) out.pop();
     return out;
   };
-  return build(parseServiceMenu(p[which]));
+  return autoAccessKeys(build(parseServiceMenu(p[which])));
+}
+
+/**
+ * La jerga va como pista gris, no en la etiqueta: «Expulsión automática (AKICK)…» → «Expulsión automática…»
+ * con la pista «AKICK».
+ */
+function plainLabel(label: string): { label: string; term?: string } {
+  const m = /^(.*?)\s*\(([^()]+)\)\s*(…?)$/.exec(label);
+  return m && m[1] ? { label: m[1] + m[3], term: m[2] } : { label };
+}
+
+/** Orden que se manda al bot («/msg $chanbot OP $chan $nick» → «OP»), como pista de lo que hace por debajo. */
+function commandWord(command: string): string | undefined {
+  return /\/msg\s+\$\w+bot\s+([A-Za-z]+)/i.exec(command)?.[1]?.toUpperCase();
 }
 
 /**
@@ -100,6 +115,8 @@ export function serviceCommand(
 // ------------------------------------------------------------- ventana para personalizar
 
 let editing = '';
+/** «Volver a lo detectado» pulsado: Guardar quita la versión personalizada; Cancelar la conserva. */
+let resetPending = false;
 
 function fillEditor(p: ServiceProfile): void {
   $<HTMLSelectElement>('svc-preset').value = SERVICE_PRESETS.some((x) => x.id === p.id) ? p.id : 'anope';
@@ -113,9 +130,11 @@ export function openServicesEditor(sid: string): void {
   editing = sid;
   const info = sessions.get(sid)?.info;
   if (!info) return;
-  $('svc-title').textContent = `Servicios de ${info.name}`;
+  $('svc-title').textContent = `Servicios de ${info.network || info.name}`;
   const detected = presetById(info.services ?? 'anope');
   const custom = (st.settings.services ?? {})[serviceKey(info.name)];
+  resetPending = false;
+  $<HTMLButtonElement>('svc-reset').disabled = !custom;
   $('svc-detected').textContent = custom
     ? `Tienes una versión personalizada para esta red (basada en ${presetById(custom.id).name}).`
     : `Detectado automáticamente: ${detected.name}.`;
@@ -136,21 +155,35 @@ export function openServicesEditor(sid: string): void {
 /** Al elegir otro tipo se cargan sus bots y menús, que luego se pueden retocar. */
 $<HTMLSelectElement>('svc-preset').addEventListener('change', (e) => fillEditor(presetById((e.target as HTMLSelectElement).value)));
 
+// «Volver a lo detectado» no borra nada por sí solo: carga lo detectado en la ventana y avisa. Guardar lo
+// confirma (quita la versión personalizada) y Cancelar lo deshace.
 $('svc-reset').addEventListener('click', () => {
   const info = sessions.get(editing)?.info;
   if (!info) return;
-  const services = { ...(st.settings.services ?? {}) };
-  delete services[serviceKey(info.name)];
-  st.settings = { ...st.settings, services };
-  void window.onda.invoke('settings:update', { services });
-  $<HTMLDialogElement>('dlg-services').close();
+  const detected = presetById(info.services ?? 'anope');
+  fillEditor(detected);
+  resetPending = true;
+  $<HTMLButtonElement>('svc-reset').disabled = true;
+  $('svc-detected').textContent = `Cargado lo detectado (${detected.name}). Pulsa Guardar para quitar tu versión personalizada, o Cancelar para conservarla.`;
+  $('svc-form').querySelector<HTMLButtonElement>('button[value=ok]')?.focus();
 });
+// Si después de volver a lo detectado se retoca algo, Guardar lo guarda como una versión personalizada nueva.
+$('svc-form').addEventListener('input', () => (resetPending = false));
 
 $<HTMLFormElement>('svc-form').addEventListener('submit', (e) => {
   const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
-  if (submitter?.value !== 'ok') return;
+  // Intro en un campo envía sin «submitter»: cuenta como Guardar (Cancelar es type=button y cierra aparte).
+  if (submitter && submitter.value !== 'ok') return;
   const info = sessions.get(editing)?.info;
   if (!info) return;
+  if (resetPending) {
+    resetPending = false;
+    const services = { ...(st.settings.services ?? {}) };
+    delete services[serviceKey(info.name)];
+    st.settings = { ...st.settings, services };
+    void window.onda.invoke('settings:update', { services });
+    return;
+  }
   const bots: Partial<Record<ServiceRole, string>> = {};
   for (const { role } of SERVICE_ROLES) {
     const v = $<HTMLInputElement>(`svc-bot-${role}`).value.trim().replace(/\s/g, '');

@@ -35,6 +35,8 @@ interface Central {
   selected: string | null;
   /** El usuario ha tocado los modos: no se sobrescriben con lo que llegue del servidor. */
   dirty: boolean;
+  /** Eres @ (o %): puedes cambiar los modos y las listas. */
+  op: boolean;
 }
 
 let cur: Central | null = null;
@@ -81,15 +83,27 @@ export async function openChanCentral(sid: string, channel: string): Promise<voi
   const info = await window.onda.invoke<ChannelInfo | null>('chan:info', sid, channel);
   if (!info) return;
   const lists = info.listModes.split('').filter((m) => LIST_LABELS[m]);
-  cur = { sid, channel: info.channel, info, tab: lists[0] ?? '', lists: new Map(), selected: null, dirty: false };
+  const op = /[~&@%]/.test(info.myPrefix);
+  cur = { sid, channel: info.channel, info, tab: lists[0] ?? '', lists: new Map(), selected: null, dirty: false, op };
   rememberTopic(sid, info.channel, info.topic);
   $('cc-title').textContent = `Modos y tema de ${info.channel}`;
-  const op = /[~&@%]/.test(info.myPrefix);
+  // Sin @ no se deja editar lo que el servidor va a rechazar (y se dice por qué, antes de escribir nada).
+  const topicLocked = !op && 't' in info.modes;
   const note = $('cc-note');
   note.hidden = op;
-  note.textContent = op ? '' : `No eres operador de ${info.channel}: puedes ver cómo está, pero el servidor rechazará los cambios.`;
-  $<HTMLInputElement>('cc-topic').value = info.topic;
+  note.textContent = op ? '' : topicLocked
+    ? `No eres operador de ${info.channel}: el tema y los modos solo se pueden ver. El canal tiene +t, así que para cambiar el tema necesitas @.`
+    : `No eres operador de ${info.channel}: puedes cambiar el tema, pero los modos y las listas solo se pueden ver (necesitas @).`;
+  const topicBox = $<HTMLInputElement>('cc-topic');
+  topicBox.value = info.topic;
+  topicBox.readOnly = topicLocked;
+  if (topicLocked) topicBox.setAttribute('aria-describedby', 'cc-note');
+  else topicBox.removeAttribute('aria-describedby');
+  $<HTMLFieldSetElement>('cc-modes-fs').disabled = !op;
+  $<HTMLInputElement>('cc-mask').readOnly = !op;
+  $<HTMLButtonElement>('cc-add').disabled = !op;
   renderHistory();
+  if (topicLocked) $<HTMLSelectElement>('cc-history').disabled = true;
   renderTabs(lists);
   renderModes();
   $<HTMLInputElement>('cc-mask').value = '';
@@ -175,7 +189,7 @@ function renderList(): void {
       box.append(row);
     }
   }
-  const has = !!cur.selected;
+  const has = !!cur.selected && cur.op;
   $<HTMLButtonElement>('cc-edit').disabled = !has;
   $<HTMLButtonElement>('cc-del').disabled = !has;
 }
@@ -236,7 +250,7 @@ function apply(): void {
   if (!cur) return;
   const { sid, channel, info } = cur;
   const topic = $<HTMLInputElement>('cc-topic').value;
-  if (topic !== info.topic) {
+  if (topic !== info.topic && !$<HTMLInputElement>('cc-topic').readOnly) {
     void window.onda.invoke('chan:apply', sid, channel, { topic });
     rememberTopic(sid, channel, topic);
   }
@@ -269,7 +283,7 @@ function apply(): void {
   }
   if (keyBox && wantKey && wantKey !== hadKey) add('+', 'k', wantKey);
   if (limBox && wantLim && wantLim !== info.modes.l) add('+', 'l', wantLim);
-  if (modes) void window.onda.invoke('chan:apply', sid, channel, { modes, args });
+  if (modes && cur.op) void window.onda.invoke('chan:apply', sid, channel, { modes, args });
 }
 
 function listChange(sign: '+' | '-', mask: string): void {
@@ -307,7 +321,7 @@ $('cc-del').addEventListener('click', () => {
 });
 $('cc-refresh').addEventListener('click', () => cur && requestList(cur.tab));
 $('cc-mask').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
+  if (e.key === 'Enter' && cur?.op) {
     e.preventDefault();
     $('cc-add').click();
   }

@@ -20,7 +20,7 @@
     <button id="btn-connect" type="button" class="tb tip-start" tabindex="0" aria-label="Servidores" aria-keyshortcuts="Alt+E" data-tip="Servidores · Alt+E"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M8 7h.01M8 17h.01"/></svg><span class="tb-text">Servidores</span></button>
     <span class="tb-pair">
       <button id="btn-conn" type="button" class="tb" tabindex="-1" aria-label="Conectar" data-tip="Conectar"><svg class="ic-plug" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/></svg><svg class="ic-unplug" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4M4 4l16 16"/></svg><span class="tb-text">Conectar</span></button>
-      <button id="btn-conn-menu" type="button" class="tb tb-drop" tabindex="-1" aria-label="Más opciones de conexión" aria-haspopup="menu" aria-expanded="false" data-tip="Reconectar, desconectar, servidores…"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>
+      <button id="btn-conn-menu" type="button" class="tb tb-drop tip-start" tabindex="-1" aria-label="Más opciones de conexión" aria-haspopup="menu" aria-expanded="false" data-tip="Reconectar, desconectar, servidores…"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>
     </span>
     <span class="sep" aria-hidden="true"></span>
     <button id="btn-join" type="button" class="tb" tabindex="-1" aria-label="Entrar en un canal" aria-keyshortcuts="Control+J" data-tip="Entrar en un canal · Ctrl+J"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/></svg><span class="tb-text">Entrar</span></button>
@@ -218,7 +218,7 @@
           <button type="button" id="cc-refresh">Actualizar</button>
         </div>
       </section>
-      <fieldset class="cc-modes">
+      <fieldset id="cc-modes-fs" class="cc-modes">
         <legend>Modos del canal</legend>
         <div id="cc-modes-box"></div>
         <p id="cc-other" class="hint"></p>
