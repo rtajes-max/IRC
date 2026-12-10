@@ -58,11 +58,19 @@ app.whenReady().then(() => {
   h('setActive', (sid: string, buffer: string) => core.setActive(String(sid), String(buffer)));
   h('typing', (sid: string, buffer: string, state: 'active' | 'paused' | 'done') => core.typing(sid, buffer, state));
   h('closeBuffer', (sid: string, buffer: string) => core.closeBuffer(sid, buffer));
+  h('chan:info', (sid: string, channel: string) => core.channelInfo(String(sid), String(channel)));
+  h('chan:list', (sid: string, channel: string, mode: string) => core.requestModeList(String(sid), String(channel), String(mode)));
+  h('nick:info', (sid: string, channel: string, nick: string) => core.nickInfo(String(sid), String(channel ?? ''), String(nick)));
+  h('chan:apply', (sid: string, channel: string, change: { topic?: string; modes?: string; args?: string[] }) =>
+    core.applyChannel(String(sid), String(channel), change && typeof change === 'object' ? change : {}));
   h('connect', (cfg: NetworkConfig, save: boolean) => {
     if (save) core.saveNetwork(cfg);
     return core.connect(cfg);
   });
   h('network:remove', (name: string) => core.removeNetwork(name));
+  h('notify:add', (nick: string, note?: string) => core.addNotify(String(nick), String(note ?? '')));
+  h('notify:remove', (nick: string) => core.removeNotify(String(nick)));
+  h('notify:note', (nick: string, note: string) => core.setNotifyNote(String(nick), String(note ?? '')));
   h('settings:update', (patch: Partial<Settings>) => core.updateSettings(patch));
   h('scripts:list', () => core.listScripts());
   h('scripts:save', (name: string, source: string) => core.saveScript(String(name), String(source)));
@@ -89,6 +97,13 @@ app.whenReady().then(() => {
     else if (action === 'cut') wc.cut();
     else if (action === 'paste') wc.paste();
     else if (action === 'selectAll') wc.selectAll();
+  });
+  // Zoom de la ventana (Ctrl++, Ctrl+-, Ctrl+0): sin menú nativo no hay aceleradores de Chromium.
+  h('zoom', (factor?: number) => {
+    const wc = win?.webContents;
+    if (!wc) return 1;
+    if (typeof factor === 'number' && Number.isFinite(factor)) wc.setZoomFactor(Math.min(3, Math.max(0.5, factor)));
+    return wc.getZoomFactor();
   });
   h('clipboard:write', (text: string) => clipboard.writeText(String(text).slice(0, 2_000_000)));
   h('dcc:reveal', (id: string) => {

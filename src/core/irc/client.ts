@@ -28,6 +28,8 @@ export interface Channel {
   topic: string;
   users: Map<string, ChannelUser>;
   joined: boolean;
+  /** Modos del canal con parámetro (k, l…) o sin él (valor vacío). No incluye listas (b, e, I…) ni prefijos. */
+  modes: Map<string, string>;
 }
 
 export interface MessageEvent {
@@ -98,8 +100,12 @@ export class IrcClient extends EventEmitter {
   caps = new Set<string>();
   availableCaps = new Map<string, string>();
   isupport: Record<string, string> = {};
+  /** Programa del servidor según el 004 (p. ej. «ergo-2.14.0» o «solanum-1.0»). */
+  serverVersion = '';
   channels = new Map<string, Channel>();
   serverName = '';
+  /** Modos de usuario propios (p. ej. «iow»): la «o» indica operador de red. */
+  userModes = '';
 
   private socket: net.Socket | null = null;
   private inbuf: Buffer = Buffer.alloc(0);
@@ -185,6 +191,7 @@ export class IrcClient extends EventEmitter {
       const was = this.connected;
       this.connected = false;
       this.registered = false;
+      this.userModes = '';
       this.caps.clear();
       this.channels.clear();
       this.queue = [];
@@ -423,6 +430,29 @@ export class IrcClient extends EventEmitter {
         this.lagTimer.unref();
         for (const ch of this.opts.autojoin ?? []) if (ch.trim()) this.join(ch.trim());
         return;
+      case '221': // RPL_UMODEIS: los modos de usuario actuales
+        this.userModes = (p[1] ?? '').replace(/[^A-Za-z]/g, '');
+        this.emit('umode', this.userModes);
+        this.emit('numeric', msg);
+        return;
+      case '381': // RPL_YOUREOPER
+        if (!this.userModes.includes('o')) this.userModes += 'o';
+        this.emit('umode', this.userModes);
+        this.emit('numeric', msg);
+        return;
+      case '004':
+        this.serverVersion = p[2] ?? '';
+        this.emit('numeric', msg);
+        return;
+      case '324': {
+        const ch = this.channel(p[1]);
+        if (ch) {
+          ch.modes.clear();
+          this.applyChannelModes(ch, p[2] ?? '', p.slice(3));
+        }
+        this.emit('numeric', msg);
+        return;
+      }
       case '005':
         for (const tok of p.slice(1, -1)) {
           const eq = tok.indexOf('=');
@@ -455,7 +485,7 @@ export class IrcClient extends EventEmitter {
       case 'JOIN': {
         const name = p[0];
         if (this.isMe(msg.nick)) {
-          this.channels.set(ircLower(name), { name, topic: '', users: new Map(), joined: true });
+          this.channels.set(ircLower(name), { name, topic: '', users: new Map(), joined: true, modes: new Map() });
         }
         const ch = this.channel(name);
         ch?.users.set(ircLower(msg.nick), { nick: msg.nick, prefix: '' });
@@ -621,25 +651,53 @@ export class IrcClient extends EventEmitter {
     else this.sendNow('CAP END');
   }
 
+  /** Grupos de modos de canal según el servidor: listas, con parámetro siempre, con parámetro al poner, sin parámetro. */
+  chanModeGroups(): { list: string; always: string; onSet: string; flags: string } {
+    const [list = 'beI', always = 'k', onSet = 'l', flags = 'imnpst'] = (this.isupport.CHANMODES ?? 'beI,k,l,imnpst').split(',');
+    return { list, always, onSet, flags };
+  }
+
+  private applyChannelModes(ch: Channel | undefined, modes: string, args: string[]): void {
+    const g = this.chanModeGroups();
+    let adding = true;
+    let ai = 0;
+    for (const m of modes) {
+      if (m === '+') adding = true;
+      else if (m === '-') adding = false;
+      else if (this.prefixModes.includes(m)) {
+        const nick = args[ai++];
+        const u = nick ? ch?.users.get(ircLower(nick)) : undefined;
+        if (u) {
+          const sym = this.prefixChars[this.prefixModes.indexOf(m)];
+          u.prefix = adding ? this.sortPrefix(u.prefix + sym) : u.prefix.replace(sym, '');
+        }
+      } else if (g.list.includes(m)) ai++;
+      else if (g.always.includes(m)) {
+        const v = args[ai++] ?? '';
+        if (adding) ch?.modes.set(m, v);
+        else ch?.modes.delete(m);
+      } else if (g.onSet.includes(m)) {
+        if (adding) ch?.modes.set(m, args[ai++] ?? '');
+        else ch?.modes.delete(m);
+      } else if (adding) ch?.modes.set(m, '');
+      else ch?.modes.delete(m);
+    }
+  }
+
   private handleMode(msg: IrcMessage): void {
     const [target, modes = '', ...args] = msg.params;
-    if (this.isChannel(target)) {
-      const ch = this.channel(target);
-      const [A = '', Bm = '', Cm = ''] = (this.isupport.CHANMODES ?? 'beI,k,l,imnpst').split(',');
-      let adding = true;
-      let ai = 0;
+    if (this.isChannel(target)) this.applyChannelModes(this.channel(target), modes, args);
+    else if (this.isMe(target)) {
+      let add = true;
+      let set = this.userModes;
       for (const m of modes) {
-        if (m === '+') adding = true;
-        else if (m === '-') adding = false;
-        else if (this.prefixModes.includes(m)) {
-          const nick = args[ai++];
-          const u = nick ? ch?.users.get(ircLower(nick)) : undefined;
-          if (u) {
-            const sym = this.prefixChars[this.prefixModes.indexOf(m)];
-            u.prefix = adding ? this.sortPrefix(u.prefix + sym) : u.prefix.replace(sym, '');
-          }
-        } else if (A.includes(m) || Bm.includes(m) || (Cm.includes(m) && adding)) ai++;
+        if (m === '+') add = true;
+        else if (m === '-') add = false;
+        else if (add && !set.includes(m)) set += m;
+        else if (!add) set = set.replace(m, '');
       }
+      this.userModes = set;
+      this.emit('umode', set);
     }
     this.emit('mode', { nick: msg.nick || msg.prefix, target, modes, args, time: this.msgTime(msg) });
   }

@@ -18,6 +18,8 @@ export interface BufferState {
   reactions: Map<string, string[]>;
   /** Personas vistas a través de un puente (Telegram, WhatsApp, Signal…): nombre → red. */
   relayed: Map<string, string>;
+  /** Último veto que has puesto en el canal (para «Quitar el último veto»). */
+  lastBan?: string;
 }
 
 export interface SessionState {

@@ -11,11 +11,14 @@ import { stripFormatting } from './irc/formatting';
 import { IrcMessage, ircLower } from './irc/message';
 import { Logger } from './logs';
 import { describeNumeric } from './numerics';
+import { ServiceProfile, detectServices, isServiceBot, maskServiceSecret, presetById, serviceKey } from './services';
+import { helpLines } from './help';
+import { banMask, describeModes, isMask, kickLines, modeLines, modesPerLine, parseModeChanges, parsePrefix, targetsPerCommand } from './chanops';
 import { NETWORK_CATALOG } from './network-catalog';
 import { DialogView, MenuEntry, MslContext, MslEngine, MslHost, newContext, wildMatch } from './msl/engine';
 import {
-  BufferType, ChannelListEntry, DccInfo, LOCAL, Line, LineKind, NetworkConfig, NickEntry, STATUS, ScriptInfo, SessionInfo, Settings,
-  Snapshot, UiEvent,
+  BufferType, ChannelInfo, ChannelListEntry, DccInfo, LOCAL, Line, LineKind, NetworkConfig, NickEntry, NickInfo, STATUS, ScriptInfo, SessionInfo,
+  Settings, ModeListEntry, Snapshot, UiEvent,
 } from './types';
 
 interface Buffer {
@@ -40,7 +43,37 @@ interface Session {
   tempIgnore: Map<string, number>;
   /** Cuándo habló por última vez cada nick en cada canal (para el filtro de entradas y salidas). */
   spoke: Map<string, Map<string, number>>;
+  /** usuario@máquina de cada nick visto (para vetar por máquina). */
+  hosts: Map<string, string>;
+  /** Hay un /list en curso (para avisar si el servidor lo rechaza). */
+  listing?: boolean;
+  /** Listas de modos pedidas desde la ventana del canal, por «canal modo». */
+  modeLists: Map<string, ModeListEntry[]>;
+  /** Canales cuyos modos se han pedido desde esa ventana (su 324 no se escribe en el canal). */
+  modeQuery: Set<string>;
+  createdQuery: Set<string>;
+  /** Último veto puesto por ti en cada canal (para «Quitar el último veto» y /ub). */
+  lastBan: Map<string, string>;
+  /** Vetos conocidos de cada canal: los vistos en MODE y en las listas pedidas. */
+  bans: Map<string, Set<string>>;
+  /** Nicks cuyo usuario@máquina se ha pedido con USERHOST (su respuesta no se escribe). */
+  pendingUserhost: Set<string>;
+  /** Lista de avisos: nicks en línea en esta red (en minúsculas → desde cuándo) y si ya se ha comprobado. */
+  presence: Map<string, number>;
+  presenceChecked: boolean;
+  /** Sin MONITOR, se pregunta con ISON: los nicks de cada ISON enviado, en orden, hasta su respuesta (303). */
+  isonAsked: string[][];
 }
+
+/** Números de las listas de modos: entrada y fin de lista. */
+const MODE_LIST_NUMERICS: Record<string, { mode: string; end: boolean }> = {
+  '367': { mode: 'b', end: false }, '368': { mode: 'b', end: true },
+  '348': { mode: 'e', end: false }, '349': { mode: 'e', end: true },
+  '346': { mode: 'I', end: false }, '347': { mode: 'I', end: true },
+  '728': { mode: 'q', end: false }, '729': { mode: 'q', end: true },
+};
+
+export { banMask } from './chanops';
 
 /** Tiempo durante el que se sigue mostrando la entrada o salida de alguien que ha hablado. */
 export const TALKER_WINDOW = 10 * 60 * 1000;
@@ -69,6 +102,7 @@ const DEFAULT_SETTINGS: Settings = {
   sendTyping: true,
   ignore: [],
   notify: [],
+  notifyNotes: {},
   awayMessage: 'Ahora no estoy',
   awayAutoReply: true,
   awayNickSuffix: '',
@@ -78,6 +112,8 @@ const DEFAULT_SETTINGS: Settings = {
   hiddenNetworks: [],
   joinParts: 'all',
   joinPartsByChannel: {},
+  services: {},
+  kickReason: '',
 };
 
 /** Abreviaturas de comandos: `/q nick` equivale a `/query nick`, `/ns texto` a `/msg NickServ texto`, etc. */
@@ -133,6 +169,10 @@ export class AppCore extends EventEmitter implements MslHost {
     this.logger = new Logger(path.join(opts.dataDir, 'logs'));
     this.engine = new MslEngine(this);
     this.loadConfig();
+    // Lista de avisos en servidores sin MONITOR: se pregunta con ISON cada minuto, como mIRC.
+    setInterval(() => {
+      for (const s of this.sessions.values()) this.pollIson(s);
+    }, 60000).unref();
     this.logger.enabled = this.settings.logging;
     this.engine.onVarsChanged = () => {
       if (this.varsTimer) return;
@@ -247,6 +287,7 @@ export class AppCore extends EventEmitter implements MslHost {
           type: b.type,
           topic: s.client.channel(b.name)?.topic ?? '',
           nicks: b.type === 'channel' ? this.nickList(s, b.name) : [],
+          lastBan: s.lastBan.get(ircLower(b.name)),
         })),
       })),
       settings: this.settings,
@@ -254,11 +295,119 @@ export class AppCore extends EventEmitter implements MslHost {
       dccs: [...this.dccs.values()].map((d) => d.info),
       windows: [...this.windows.values()],
       dialogs: [...this.engine.dialogs.values()],
+      version: this.version,
     };
   }
 
   private sessionInfo(s: Session): SessionInfo {
-    return { sid: s.sid, name: s.cfg.name || s.cfg.host, state: s.state, nick: s.client.nick, lag: s.client.lag, away: !!s.away };
+    return {
+      sid: s.sid, name: s.cfg.name || s.cfg.host, state: s.state, nick: s.client.nick, lag: s.client.lag, away: !!s.away,
+      services: detectServices([s.cfg.name, s.client.isupport.NETWORK ?? '', s.cfg.host], s.client.serverVersion),
+      network: s.client.isupport.NETWORK,
+      umodes: s.client.userModes,
+      prefix: s.client.isupport.PREFIX,
+      chanmodes: s.client.isupport.CHANMODES,
+      presence: {
+        online: Object.fromEntries(s.presence),
+        checked: s.presenceChecked,
+        method: s.client.isupport.MONITOR !== undefined ? 'monitor' : 'ison',
+      },
+    };
+  }
+
+  // --------------------------------------------------------- lista de avisos (notify)
+
+  /**
+   * Cambia el estado de un nick de la lista de avisos en una red. Avisa en la ventana activa solo si cambia
+   * (y, la primera vez, solo si está en línea, como mIRC).
+   */
+  private setPresence(s: Session, nick: string, online: boolean, announce = true): boolean {
+    const k = ircLower(nick);
+    if (online === s.presence.has(k)) return false;
+    if (online) s.presence.set(k, Date.now());
+    else s.presence.delete(k);
+    if (announce) {
+      const where = this.active.sid === s.sid && s.buffers.has(ircLower(this.active.buffer)) ? this.active.buffer : STATUS;
+      const name = s.cfg.name || s.cfg.host;
+      this.line(s.sid, where, 'info', online ? `${nick} está en línea en ${name}` : `${nick} se ha desconectado de ${name}`, { highlight: online });
+      this.engine.fire(online ? 'NOTIFY' : 'UNOTIFY', { cid: s.sid, nick });
+    }
+    return true;
+  }
+
+  /** Pregunta con ISON por la lista de avisos (servidores sin MONITOR). Líneas de hasta ~400 caracteres. */
+  private pollIson(s: Session): void {
+    const c = s.client;
+    if (s.state !== 'connected' || c.isupport.MONITOR !== undefined || !this.settings.notify.length || s.isonAsked.length > 4) return;
+    let chunk: string[] = [];
+    const flush = () => {
+      if (!chunk.length) return;
+      s.isonAsked.push(chunk);
+      c.send(`ISON ${chunk.join(' ')}`);
+      chunk = [];
+    };
+    for (const n of this.settings.notify) {
+      if (chunk.join(' ').length + n.length > 400) flush();
+      chunk.push(n);
+    }
+    flush();
+  }
+
+  /** Respuesta a un ISON propio: quién de los preguntados está en línea. */
+  private onIson(s: Session, reply: string): void {
+    const asked = s.isonAsked.shift() ?? [];
+    const on = new Set(reply.split(/\s+/).filter(Boolean).map(ircLower));
+    const first = !s.presenceChecked;
+    let changed = first;
+    for (const n of asked) {
+      // La primera comprobación solo anuncia a quien está en línea.
+      if (this.setPresence(s, n, on.has(ircLower(n)), !first || on.has(ircLower(n)))) changed = true;
+    }
+    s.presenceChecked = true;
+    if (changed) this.ui({ type: 'session', ...this.sessionInfo(s) });
+  }
+
+  /** Añade un nick a la lista de avisos (con una nota opcional) y lo vigila en todas las redes conectadas. */
+  addNotify(nick: string, note = ''): void {
+    nick = nick.trim();
+    if (!nick || /[\s,]/.test(nick)) return;
+    const has = this.settings.notify.some((n) => ircLower(n) === ircLower(nick));
+    const notes = { ...(this.settings.notifyNotes ?? {}) };
+    if (note.trim()) notes[ircLower(nick)] = note.trim();
+    this.updateSettings({ notify: has ? this.settings.notify : [...this.settings.notify, nick], notifyNotes: notes });
+    if (has) return;
+    for (const s of this.sessions.values()) {
+      if (s.state !== 'connected') continue;
+      if (s.client.isupport.MONITOR !== undefined) s.client.send(`MONITOR + ${nick}`);
+      else this.pollIson(s);
+    }
+  }
+
+  /** Quita un nick de la lista de avisos y deja de vigilarlo. */
+  removeNotify(nick: string): void {
+    const k = ircLower(nick);
+    const notes = { ...(this.settings.notifyNotes ?? {}) };
+    delete notes[k];
+    this.updateSettings({ notify: this.settings.notify.filter((n) => ircLower(n) !== k), notifyNotes: notes });
+    for (const s of this.sessions.values()) {
+      if (s.state === 'connected' && s.client.isupport.MONITOR !== undefined) s.client.send(`MONITOR - ${nick}`);
+      if (s.presence.delete(k)) this.ui({ type: 'session', ...this.sessionInfo(s) });
+    }
+  }
+
+  /** Cambia la nota de un nick de la lista de avisos. */
+  setNotifyNote(nick: string, note: string): void {
+    const notes = { ...(this.settings.notifyNotes ?? {}) };
+    if (note.trim()) notes[ircLower(nick)] = note.trim();
+    else delete notes[ircLower(nick)];
+    this.updateSettings({ notifyNotes: notes });
+  }
+
+  /** Bots y menús de servicios de una conexión: los personalizados para la red o los del perfil detectado. */
+  serviceProfile(s: Session): ServiceProfile {
+    const custom = this.settings.services ?? {};
+    return custom[serviceKey(s.cfg.name || s.cfg.host)] ?? custom[serviceKey(s.client.isupport.NETWORK ?? '')]
+      ?? presetById(this.sessionInfo(s).services ?? 'anope');
   }
 
   setActive(sid: string, buffer: string): void {
@@ -310,6 +459,8 @@ export class AppCore extends EventEmitter implements MslHost {
     const b = s.buffers.get(ircLower(name));
     if (!b || b.type === 'status') return;
     s.buffers.delete(ircLower(name));
+    s.lastBan.delete(ircLower(name));
+    s.bans.delete(ircLower(name));
     this.ui({ type: 'buffer:remove', sid: s.sid, buffer: b.name });
     if (this.active.sid === s.sid && ircLower(this.active.buffer) === ircLower(name)) this.active = { sid: s.sid, buffer: STATUS };
   }
@@ -386,7 +537,9 @@ export class AppCore extends EventEmitter implements MslHost {
     const sid = 's' + this.nextSid++;
     const s: Session = {
       sid, cfg, client: this.makeClient(cfg), buffers: new Map(), state: 'connecting', reconnects: 0, reconnectTimer: null,
-      flood: new Map(), tempIgnore: new Map(), spoke: new Map(),
+      flood: new Map(), tempIgnore: new Map(), spoke: new Map(), hosts: new Map(), modeLists: new Map(), modeQuery: new Set(), createdQuery: new Set(),
+      lastBan: new Map(), bans: new Map(), pendingUserhost: new Set(),
+      presence: new Map(), presenceChecked: false, isonAsked: [],
     };
     this.sessions.set(sid, s);
     this.ui({ type: 'session', ...this.sessionInfo(s) });
@@ -477,6 +630,7 @@ export class AppCore extends EventEmitter implements MslHost {
       } else this.note(sid, STATUS, 'Cuenta registrada. Guarda esta red desde «Conectar» para identificarte automáticamente.');
     });
     c.on('lag', () => this.ui({ type: 'session', ...this.sessionInfo(s) }));
+    c.on('umode', () => this.ui({ type: 'session', ...this.sessionInfo(s) }));
     c.on('registered', () => {
       s.state = 'connected';
       s.reconnects = 0;
@@ -490,6 +644,9 @@ export class AppCore extends EventEmitter implements MslHost {
     c.on('close', ({ wasConnected, byUser }: { wasConnected: boolean; byUser: boolean }) => {
       if (!this.sessions.has(sid)) return;
       s.state = 'disconnected';
+      s.presence.clear();
+      s.presenceChecked = false;
+      s.isonAsked = [];
       this.ui({ type: 'session', ...this.sessionInfo(s) });
       for (const b of s.buffers.values()) {
         this.note(sid, b.name, 'Desconectado');
@@ -516,33 +673,107 @@ export class AppCore extends EventEmitter implements MslHost {
       if (msg.command === '322' && !s.chanlist) s.chanlist = [];
       if (msg.command === '322' && s.chanlist) {
         if (s.chanlist.length < 20000) s.chanlist.push({ name: msg.params[1] ?? '', users: Number(msg.params[2]) || 0, topic: msg.params[3] ?? '' });
+        if (s.chanlist.length % 250 === 0) this.ui({ type: 'chanlist:progress', sid, count: s.chanlist.length });
         return;
       }
+      // El servidor rechaza o corta el /list (p. ej. Libera: «usado hace poco, espera»).
+      if (s.listing && (msg.command === '263' || msg.command === '416' || msg.command === '481')) {
+        s.listing = false;
+        s.chanlist = undefined;
+        this.ui({ type: 'chanlist:error', sid, text: msg.params[msg.params.length - 1] ?? 'El servidor ha rechazado la petición' });
+      }
+      if (msg.command === '323') s.listing = false;
       if (msg.command === '323' && s.chanlist) {
         this.ui({ type: 'chanlist', sid, channels: s.chanlist.sort((a, b) => b.users - a.users) });
         this.note(sid, STATUS, `Lista de canales recibida: ${s.chanlist.length}`);
         s.chanlist = undefined;
         return;
       }
+      // Listas de modos pedidas desde la ventana del canal: se entregan a la ventana y no se escriben.
+      const ml = MODE_LIST_NUMERICS[msg.command];
+      if (ml) {
+        const q = msg.command === '728' || msg.command === '729' ? 1 : 0;
+        const chan = msg.params[1] ?? '';
+        const k = `${ircLower(chan)} ${ml.mode}`;
+        const list = s.modeLists.get(k);
+        if (list) {
+          if (!ml.end) {
+            const at = Number(msg.params[4 + q]) || 0;
+            if (list.length < 5000) list.push({ mask: msg.params[2 + q] ?? '', by: (msg.params[3 + q] ?? '').split('!')[0], at: at * 1000 });
+          } else {
+            s.modeLists.delete(k);
+            if (ml.mode === 'b') s.bans.set(ircLower(chan), new Set(list.map((x) => x.mask)));
+            this.ui({ type: 'modelist', sid, channel: chan, mode: ml.mode, entries: list });
+          }
+          return;
+        }
+      }
+      if (msg.command === '482' || msg.command === '472') {
+        const chan = msg.params[1] ?? '';
+        for (const k of [...s.modeLists.keys()]) {
+          if (msg.command === '482' ? k.startsWith(ircLower(chan) + ' ') : k.endsWith(' ' + chan)) {
+            s.modeLists.delete(k);
+            const [c0, mode] = k.split(' ');
+            this.ui({ type: 'modelist', sid, channel: msg.command === '482' ? chan : c0!, mode: mode!, entries: [], error: msg.params[msg.params.length - 1] });
+          }
+        }
+      }
+      if (msg.command === '324') {
+        const chan = msg.params[1] ?? '';
+        this.ui({ type: 'chanmodes', sid, channel: chan, modes: Object.fromEntries(c.channel(chan)?.modes ?? []) });
+        if (s.modeQuery.delete(ircLower(chan))) {
+          s.createdQuery.add(ircLower(chan)); // y el 329 (fecha de creación) que suele seguirle
+          return;
+        }
+      }
+      if (msg.command === '329' && s.createdQuery.delete(ircLower(msg.params[1] ?? ''))) return;
+      if (msg.command === '311' && msg.params[1]) s.hosts.set(ircLower(msg.params[1]), `${msg.params[2]}@${msg.params[3]}`);
+      // USERHOST pedido para el menú de un nick: «nick*=+usuario@máquina …». No se escribe.
+      if (msg.command === '302' && s.pendingUserhost.size) {
+        let mine = false;
+        for (const entry of (msg.params[1] ?? '').split(' ')) {
+          const m = /^([^*=]+)\*?=[+-](.+@.+)$/.exec(entry);
+          if (!m) continue;
+          s.hosts.set(ircLower(m[1]), m[2]);
+          mine = s.pendingUserhost.delete(ircLower(m[1])) || mine;
+        }
+        if (mine) return;
+      }
       // Avisos de amigos (MONITOR): 730 en línea, 731 desconectado.
       if (msg.command === '730' || msg.command === '731') {
-        const where = this.active.sid === sid ? this.active.buffer : STATUS;
+        const first = !s.presenceChecked;
         for (const entry of (msg.params[1] ?? '').split(',')) {
           const nick = entry.split('!')[0];
-          if (nick) this.line(sid, s.buffers.has(ircLower(where)) ? where : STATUS, 'info', msg.command === '730' ? `${nick} está en línea` : `${nick} se ha desconectado`, { highlight: msg.command === '730' });
+          // Tras el MONITOR + inicial, el servidor dice quién está y quién no: solo se anuncia a quien está.
+          if (nick) this.setPresence(s, nick, msg.command === '730', msg.command === '730' || !first);
         }
+        s.presenceChecked = true;
+        this.ui({ type: 'session', ...this.sessionInfo(s) });
         return;
       }
-      if ((msg.command === '376' || msg.command === '422') && this.settings.notify.length && c.isupport.MONITOR !== undefined) {
-        c.send(`MONITOR + ${this.settings.notify.join(',')}`);
+      if (msg.command === '734') {
+        this.error(sid, STATUS, `La lista de avisos supera el máximo de este servidor (${msg.params[1] ?? '?'}): no se vigila a ${msg.params[2] ?? 'todos'}`);
+        return;
+      }
+      if (msg.command === '732' || msg.command === '733') return;
+      // Respuesta a un ISON de la lista de avisos: no se escribe.
+      if (msg.command === '303' && s.isonAsked.length) {
+        this.onIson(s, msg.params[1] ?? '');
+        return;
+      }
+      if (msg.command === '004' || msg.command === '005') this.ui({ type: 'session', ...this.sessionInfo(s) });
+      if ((msg.command === '376' || msg.command === '422') && this.settings.notify.length) {
+        if (c.isupport.MONITOR !== undefined) c.send(`MONITOR + ${this.settings.notify.join(',')}`);
+        else this.pollIson(s);
       }
       const r = this.engine.fire('RAW', base({ numeric: msg.command, rawmsg: msg.raw, text: msg.params.join(' ') }), true);
       const view = r.haltdef ? null : describeNumeric(msg);
       if (view) {
         // WHOIS y similares a la ventana activa de esta conexión; datos de canal a su canal.
         const here = this.active.sid === sid && s.buffers.has(ircLower(this.active.buffer)) ? this.active.buffer : STATUS;
-        const target = view.where === 'active' ? here : view.where === 'channel' && view.channel && s.buffers.has(ircLower(view.channel)) ? view.channel : STATUS;
-        this.line(sid, s.buffers.get(ircLower(target))?.name ?? STATUS, 'server', view.text);
+        const target = view.where === 'active' ? here : view.where === 'channel' && view.channel && s.buffers.has(ircLower(view.channel)) ? view.channel
+          : view.kind === 'error' ? here : STATUS;
+        this.line(sid, s.buffers.get(ircLower(target))?.name ?? STATUS, view.kind ?? 'server', view.text);
       } else if (!r.haltdef && !['353', '366'].includes(msg.command)) {
         const isError = /^[45]\d\d$/.test(msg.command);
         const target = isError && this.active.sid === sid ? this.active.buffer : STATUS;
@@ -558,12 +789,21 @@ export class AppCore extends EventEmitter implements MslHost {
         nick: m.from, chan: isChan ? m.target : undefined, target: isChan ? m.target : c.nick, address: m.hostmask,
         text: m.text, isMe: m.self,
       });
+      if (m.hostmask && m.hostmask.includes('@') && !m.hostmask.startsWith('undefined')) s.hosts.set(ircLower(m.from), m.hostmask);
       if (!m.self && this.ignored(m.from, m.hostmask)) return;
       if (!m.self && !m.history && !isChan && m.kind !== 'notice' && this.flooding(s, m.from, 'msg')) return;
       if (!m.self && (s.tempIgnore.get(ircLower(m.from)) ?? 0) > Date.now()) return;
       const scripted = !m.self && !m.history;
       if (scripted && this.engine.fire(event, init, true).haltdef) return;
 
+      // Órdenes a los bots de servicios (menús o /msg NickServ): como en mIRC, no abren un privado; el eco
+      // «-> *ChanServ* OP #noia ana» sale en la ventana activa (sin la contraseña).
+      if (m.self && !m.history && !isChan && m.target && !s.buffers.has(ircLower(m.target)) && isServiceBot(m.target, this.serviceProfile(s).bots)) {
+        const here = this.active.sid === sid ? s.buffers.get(ircLower(this.active.buffer))?.name ?? STATUS : STATUS;
+        const shown = maskServiceSecret(stripFormatting(m.text));
+        this.line(sid, here, 'echo', m.kind === 'notice' ? `-> -${m.target}- ${shown}` : `-> *${m.target}* ${shown}`, { time: m.time.getTime() });
+        return;
+      }
       let buffer = STATUS;
       if (isChan) buffer = this.ensureBuffer(s, m.target, 'channel').name;
       else if (m.target && (m.kind !== 'notice' || s.buffers.has(ircLower(m.target)))) buffer = this.ensureBuffer(s, m.target, 'query').name;
@@ -601,6 +841,7 @@ export class AppCore extends EventEmitter implements MslHost {
     c.on('join', (e: { nick: string; channel: string; hostmask: string; self: boolean }) => {
       const init = base({ nick: e.nick, chan: e.channel, target: e.channel, address: e.hostmask, isMe: e.self });
       const b = this.ensureBuffer(s, e.channel, 'channel');
+      if (e.hostmask && !e.hostmask.startsWith('undefined')) s.hosts.set(ircLower(e.nick), e.hostmask);
       if (e.self) {
         this.ui({ type: 'activate', sid, buffer: b.name });
         this.active = { sid, buffer: b.name };
@@ -686,8 +927,15 @@ export class AppCore extends EventEmitter implements MslHost {
     });
 
     c.on('mode', (e: { nick: string; target: string; modes: string; args: string[] }) => {
-      const text = `${e.nick} establece modo ${e.modes} ${e.args.join(' ')}`.trim();
+      const raw = `${e.modes} ${e.args.join(' ')}`.trim();
+      const text = c.isChannel(e.target)
+        ? describeModes(e.nick, e.modes, e.args, { isMe: (n) => c.isMe(n), groups: c.chanModeGroups(), prefixModes: parsePrefix(c.isupport.PREFIX).modes })
+        : c.isMe(e.target)
+          ? `Tus modos de usuario: ${raw}${c.isMe(e.nick) ? '' : ` (los cambia ${e.nick})`}`
+          : `${e.nick} cambia los modos de ${e.target}: ${raw}`;
       if (c.isChannel(e.target) && s.buffers.has(ircLower(e.target))) {
+        this.trackBans(s, e.target, e.nick, e.modes, e.args);
+        this.ui({ type: 'chanmodes', sid, channel: e.target, modes: Object.fromEntries(c.channel(e.target)?.modes ?? []) });
         this.line(sid, e.target, 'mode', text, { nick: e.nick });
         this.emitNicks(s, e.target);
         this.engine.fire('MODE', base({ nick: e.nick, chan: e.target, target: e.target, text: `${e.modes} ${e.args.join(' ')}`.trim() }));
@@ -777,6 +1025,89 @@ export class AppCore extends EventEmitter implements MslHost {
     return true;
   }
 
+  /** Estado de un canal para la ventana de modos y tema; pide además los modos actuales al servidor. */
+  channelInfo(sid: string, channel: string): ChannelInfo | null {
+    const s = this.sessions.get(sid);
+    const ch = s?.client.channel(channel);
+    if (!s || !ch || !s.client.connected) return null;
+    const g = s.client.chanModeGroups();
+    s.modeQuery.add(ircLower(channel));
+    s.client.send(`MODE ${ch.name}`);
+    return {
+      channel: ch.name, topic: ch.topic, modes: Object.fromEntries(ch.modes),
+      listModes: g.list, flagModes: g.flags, paramModes: g.always + g.onSet,
+      myPrefix: ch.users.get(ircLower(s.client.nick))?.prefix ?? '',
+    };
+  }
+
+  /** Sigue los vetos conocidos del canal y el último que has puesto tú (llega con el eco del MODE). */
+  private trackBans(s: Session, chan: string, by: string, modes: string, args: string[]): void {
+    const c = s.client;
+    const k = ircLower(chan);
+    for (const ch of parseModeChanges(modes, args, c.chanModeGroups(), parsePrefix(c.isupport.PREFIX).modes)) {
+      if (ch.mode !== 'b' || !ch.arg) continue;
+      let set = s.bans.get(k);
+      if (!set) s.bans.set(k, (set = new Set()));
+      if (ch.add) {
+        set.add(ch.arg);
+        if (c.isMe(by)) this.setLastBan(s, chan, ch.arg);
+      } else {
+        set.delete(ch.arg);
+        const last = s.lastBan.get(k);
+        if (last && ircLower(last) === ircLower(ch.arg)) this.setLastBan(s, chan, null);
+      }
+    }
+  }
+
+  private setLastBan(s: Session, chan: string, mask: string | null): void {
+    const k = ircLower(chan);
+    if (mask) s.lastBan.set(k, mask);
+    else s.lastBan.delete(k);
+    this.ui({ type: 'lastban', sid: s.sid, channel: s.buffers.get(k)?.name ?? chan, mask });
+  }
+
+  /** Vetos conocidos del canal que afectan a un nick (por su nick!usuario@máquina). */
+  private bansFor(s: Session, chan: string, nick: string): string[] {
+    const full = `${nick}!${s.hosts.get(ircLower(nick)) ?? '*@*'}`;
+    return [...(s.bans.get(ircLower(chan)) ?? [])].filter((m) => wildMatch(m, full));
+  }
+
+  /**
+   * Datos de un nick para su menú: usuario@máquina (si se conoce), las cinco máscaras de veto y los vetos
+   * del canal que le afectan. Si no se conoce su máquina, se pregunta al servidor para la próxima vez.
+   */
+  nickInfo(sid: string, chan: string, nick: string): NickInfo {
+    const s = this.sessions.get(sid);
+    const userhost = s?.hosts.get(ircLower(nick));
+    if (s && !userhost && s.client.registered && /^[^\s,*?!@]+$/.test(nick)) {
+      s.pendingUserhost.add(ircLower(nick));
+      s.client.send(`USERHOST ${nick}`);
+    }
+    return {
+      userhost,
+      masks: [0, 1, 2, 3, 4].map((t) => banMask(nick, userhost, t)),
+      bans: s && chan ? this.bansFor(s, chan, nick) : [],
+    };
+  }
+
+  /** Pide una lista de modos (b, e, I, q) para la ventana del canal; llega como evento «modelist». */
+  requestModeList(sid: string, channel: string, mode: string): void {
+    const s = this.sessions.get(sid);
+    if (!s?.client.connected || !/^[A-Za-z]$/.test(mode) || !s.client.chanModeGroups().list.includes(mode)) return;
+    s.modeLists.set(`${ircLower(channel)} ${mode}`, []);
+    s.client.send(`MODE ${channel} +${mode}`);
+  }
+
+  /** Aplica cambios de modos y tema hechos en la ventana del canal. */
+  applyChannel(sid: string, channel: string, change: { topic?: string; modes?: string; args?: string[] }): void {
+    const s = this.sessions.get(sid);
+    if (!s?.client.connected || !s.client.isChannel(channel)) return;
+    if (typeof change.topic === 'string') s.client.send(`TOPIC ${channel} :${change.topic.replace(/[\r\n]/g, ' ')}`);
+    const modes = String(change.modes ?? '').replace(/[^A-Za-z+-]/g, '');
+    const args = (change.args ?? []).map((a) => String(a).replace(/[\s]/g, '')).filter(Boolean);
+    if (/[A-Za-z]/.test(modes)) s.client.send(`MODE ${channel} ${modes}${args.length ? ' ' + args.join(' ') : ''}`);
+  }
+
   closeBuffer(sid: string, buffer: string): void {
     if (buffer.startsWith('@') && this.closeWindow(buffer)) return;
     const s = this.sessions.get(sid);
@@ -841,7 +1172,13 @@ export class AppCore extends EventEmitter implements MslHost {
 
   command(nameIn: string, argsIn: string, ctx: MslContext): boolean {
     // Abreviaturas de los comandos más usados (los alias de los scripts tienen prioridad sobre ellas).
-    const short = COMMAND_SHORTCUTS[nameIn];
+    let short = COMMAND_SHORTCUTS[nameIn];
+    // /ns, /cs e /id van a los bots de servicios de la red (NiCK y CHaN en IRC-Hispano, Q en QuakeNet…).
+    const sess = this.sessionOf(ctx);
+    if (short && sess && /NickServ|ChanServ/.test(short)) {
+      const bots = this.serviceProfile(sess).bots;
+      short = short.replace('NickServ', bots.nick || 'NickServ').replace('ChanServ', bots.chan || 'ChanServ');
+    }
     const name = short ? short.split(' ')[0] : nameIn;
     const args = short && short.includes(' ') ? `${short.slice(short.indexOf(' ') + 1)} ${argsIn}`.trim() : argsIn;
     const s = this.sessionOf(ctx);
@@ -965,17 +1302,75 @@ export class AppCore extends EventEmitter implements MslHost {
       case 'kick': {
         if (!online()) return fail('No estás conectado');
         const { c, rest } = needChan(toks[0]);
-        if (!c || !toks[rest]) return fail('Uso: /kick [#canal] nick [motivo]');
-        s!.client.send(`KICK ${c} ${toks[rest]} :${tail(rest + 1) || toks[rest]}`);
+        if (!c || !toks[rest]) return fail('Uso: /kick [#canal] nick[,nick…] [motivo]');
+        // Sin motivo: el de Ajustes, o ninguno (nunca el nick de la víctima). Varios nicks según TARGMAX.
+        const reason = tail(rest + 1) || this.settings.kickReason || '';
+        const nicks = toks[rest].split(',').filter(Boolean);
+        for (const l of kickLines(c, nicks, reason, targetsPerCommand(s!.client.isupport, 'KICK'))) s!.client.send(l);
         return true;
       }
-      case 'op': case 'deop': case 'voice': case 'devoice': case 'ban': case 'unban': {
+      case 'op': case 'deop': case 'voice': case 'devoice': case 'halfop': case 'dehalfop': case 'ban': case 'unban': {
         if (!online()) return fail('No estás conectado');
         const { c, rest } = needChan(toks[0]);
-        const who = toks.slice(rest);
-        if (!c || !who.length) return fail(`Uso: /${name} [#canal] nick`);
-        const mode = { op: '+o', deop: '-o', voice: '+v', devoice: '-v', ban: '+b', unban: '-b' }[name]!;
-        for (const w of who) s!.client.send(`MODE ${c} ${mode} ${name.endsWith('ban') && !/[!@*]/.test(w) ? w + '!*@*' : w}`);
+        const who = toks.slice(rest).flatMap((t) => t.split(',')).filter(Boolean);
+        // /ban [#canal] nick tipo: el tipo (0-4) elige la máscara a partir de la máquina del nick, como en mIRC.
+        const type = name.endsWith('ban') && who.length > 1 && /^[0-4]$/.test(who[who.length - 1]!) ? Number(who.pop()) : undefined;
+        if (!c || !who.length) return fail(`Uso: /${name} [#canal] nick${name.endsWith('ban') ? ' [tipo 0-4]' : ''}`);
+        const mode = { op: '+o', deop: '-o', voice: '+v', devoice: '-v', halfop: '+h', dehalfop: '-h', ban: '+b', unban: '-b' }[name]!;
+        const params = who.map((w) => (!name.endsWith('ban') || /[!@*]/.test(w) ? w : type === undefined ? w + '!*@*' : banMask(w, s!.hosts.get(ircLower(w)), type)));
+        // Varios nicks en el menor número de líneas que admite el servidor (MODES): MODE #c +ooo a b c.
+        for (const l of modeLines(c, mode, params, modesPerLine(s!.client.isupport))) s!.client.send(l);
+        return true;
+      }
+      case 'kb':
+      case 'kickban': {
+        if (!online()) return fail('No estás conectado');
+        const { c, rest } = needChan(toks[0]);
+        const who = (toks[rest] ?? '').split(',').filter(Boolean);
+        if (!c || !who.length) return fail('Uso: /kb [#canal] nick[,nick…] [motivo]  (veta su máquina y le expulsa)');
+        const masks = who.map((w) => banMask(w, s!.hosts.get(ircLower(w))));
+        for (const l of modeLines(c, '+b', masks, modesPerLine(s!.client.isupport))) s!.client.send(l);
+        for (const l of kickLines(c, who, tail(rest + 1) || this.settings.kickReason || 'Vetado', targetsPerCommand(s!.client.isupport, 'KICK'))) {
+          s!.client.send(l);
+        }
+        return true;
+      }
+      case 'ub': {
+        // /ub [#canal]: quita el último veto que pusiste; /ub [#canal] máscara|nick: quita esa máscara o los vetos de ese nick.
+        if (!online()) return fail('No estás conectado');
+        const { c, rest } = needChan(toks[0]);
+        if (!c) return fail('Uso: /ub [#canal] [máscara o nick]  (sin nada, quita el último veto que pusiste)');
+        const what = toks.slice(rest);
+        let masks: string[];
+        if (!what.length) {
+          const last = s!.lastBan.get(ircLower(c));
+          if (!last) return fail(`No has puesto ningún veto en ${c} desde que entraste.`);
+          masks = [last];
+        } else {
+          masks = what.flatMap((w) => {
+            if (isMask(w)) return [w];
+            const known = this.bansFor(s!, c, w);
+            return known.length ? known : [`${w}!*@*`];
+          });
+        }
+        for (const l of modeLines(c, '-b', masks, modesPerLine(s!.client.isupport))) s!.client.send(l);
+        return true;
+      }
+      case 'cycle':
+      case 'hop': {
+        if (!online()) return fail('No estás conectado');
+        const { c } = needChan(toks[0]);
+        if (!c || !s!.client.isChannel(c)) return fail('Uso: /cycle [#canal]');
+        const key = s!.client.channel(c)?.modes.get('k');
+        s!.client.send(`PART ${c} :Vuelvo enseguida`);
+        s!.client.send(key ? `JOIN ${c} ${key}` : `JOIN ${c}`);
+        return true;
+      }
+      case 'channel': {
+        if (!online()) return fail('No estás conectado');
+        const { c } = needChan(toks[0]);
+        if (!c || !s!.client.isChannel(c)) return fail('Uso: /channel [#canal]  (abre la ventana de modos y tema)');
+        this.ui({ type: 'chancentral:open', sid: s!.sid, channel: s!.client.channel(c)?.name ?? c });
         return true;
       }
       case 'mode':
@@ -986,7 +1381,7 @@ export class AppCore extends EventEmitter implements MslHost {
         if (!online()) return fail('No estás conectado');
         if (!toks[0]) return fail('Uso: /register contraseña  (registra tu nick actual como cuenta en la red)');
         s!.pendingRegistration = { password: args, at: Date.now() };
-        s!.client.send(`PRIVMSG NickServ :REGISTER ${args}`);
+        s!.client.send(`PRIVMSG ${this.serviceProfile(s!).bots.nick || 'NickServ'} :REGISTER ${args}`);
         this.note(sid, STATUS, `Solicitando el registro de la cuenta ${s!.client.nick}…`);
         return true;
       }
@@ -995,22 +1390,21 @@ export class AppCore extends EventEmitter implements MslHost {
         const remove = toks.includes('-r');
         const nick = toks.filter((t) => !t.startsWith('-'))[0];
         if (!nick) {
-          this.note(sid, where, this.settings.notify.length ? `Lista de avisos: ${this.settings.notify.join(', ')}` : 'Lista de avisos vacía. Uso: /notify nick  ·  /notify -r nick');
+          const state = (n: string) => (s && s.state === 'connected' ? (s.presence.has(ircLower(n)) ? ' (en línea)' : s.presenceChecked ? ' (desconectado)' : '') : '');
+          this.note(sid, where, this.settings.notify.length
+            ? `Lista de avisos: ${this.settings.notify.map((n) => n + state(n)).join(', ')}  ·  Herramientas › Lista de avisos para gestionarla`
+            : 'Lista de avisos vacía. Uso: /notify nick [nota]  ·  /notify -r nick  ·  o Herramientas › Lista de avisos');
           return true;
         }
-        const has = this.settings.notify.some((n) => ircLower(n) === ircLower(nick));
-        if (remove) this.updateSettings({ notify: this.settings.notify.filter((n) => ircLower(n) !== ircLower(nick)) });
-        else if (!has) this.updateSettings({ notify: [...this.settings.notify, nick] });
+        if (remove) this.removeNotify(nick);
+        else this.addNotify(nick, toks.slice(toks.indexOf(nick) + 1).join(' '));
         this.note(sid, where, remove ? `${nick} eliminado de la lista de avisos` : `Se te avisará cuando ${nick} entre o salga de la red`);
-        if (online()) {
-          if (s!.client.isupport.MONITOR !== undefined) s!.client.send(`MONITOR ${remove ? '-' : '+'} ${nick}`);
-          else if (!remove) this.note(sid, where, 'Este servidor no admite avisos de presencia (MONITOR).');
-        }
         return true;
       }
       case 'list':
         if (!online()) return fail('No estás conectado');
         s!.chanlist = undefined;
+        s!.listing = true;
         s!.client.send(args ? `LIST ${args}` : 'LIST');
         this.ui({ type: 'chanlist:open', sid });
         this.note(sid, STATUS, 'Pidiendo la lista de canales…');
@@ -1031,6 +1425,23 @@ export class AppCore extends EventEmitter implements MslHost {
           this.updateSettings({ ignore: this.settings.ignore.filter((m) => m.toLowerCase() !== mask.toLowerCase()) });
           this.note(sid, where, has ? `Ya no ignoras a ${mask}` : `${mask} no estaba ignorado`);
         }
+        return true;
+      }
+      case 'netban': {
+        // /netban nick [duración] [motivo]: veto en toda la red (K-line) por la máquina del nick. Solo operadores de red.
+        if (!online()) return fail('No estás conectado');
+        const who = toks[0];
+        if (!who) return fail('Uso: /netban nick [duración: 30m, 2h, 1d…] [motivo]  (K-line; hace falta ser operador de red)');
+        const userhost = s!.hosts.get(ircLower(who));
+        const host = userhost?.split('@')[1];
+        if (!host) return fail(`No sé desde qué máquina se conecta ${who}. Haz /whois ${who} y vuelve a intentarlo.`);
+        const dur = /^\d+[smhdwy]?$/i.test(toks[1] ?? '') ? toks[1]! : '';
+        const reason = tail(dur ? 2 : 1) || 'Vetado';
+        const soft = s!.client.serverVersion.toLowerCase();
+        const minutes = dur ? Math.max(1, Math.round(Number(dur.replace(/\D/g, '')) * ({ s: 1 / 60, m: 1, h: 60, d: 1440, w: 10080, y: 525600 }[dur.slice(-1).toLowerCase()] ?? 1))) : 0;
+        if (soft.includes('ergo') || soft.includes('oragono')) s!.client.send(`KLINE ANDKILL ${dur ? `duration ${dur} ` : ''}*!*@${host} ${reason}`);
+        else if (soft.includes('unreal') || soft.includes('inspircd')) s!.client.send(`KLINE *@${host} ${dur || '0'} :${reason}`);
+        else s!.client.send(`KLINE ${minutes ? minutes + ' ' : ''}*@${host} :${reason}`);
         return true;
       }
       case 'whois':
@@ -1130,12 +1541,7 @@ export class AppCore extends EventEmitter implements MslHost {
         return true;
       }
       case 'help':
-        for (const l of [
-          'Comandos principales: /server [-e] host[:puerto] · /join #canal · /part · /msg nick texto · /query nick · /me acción',
-          'Abreviaturas: /j join · /p part · /q query · /m msg · /w whois · /k kick · /t topic · /n names · /c clear · /s server · /a away · /l list · /ns y /cs (NickServ, ChanServ) · /id contraseña',
-          '/nick · /register contraseña · /ignore nick · /notify nick · /list · /topic · /kick · /op /deop /voice /devoice /ban · /mode · /whois · /away · /ctcp · /dcc send|chat · /quit',
-          'Scripts mIRC: /load archivo.mrc · /unload archivo.mrc · // evalúa identificadores (p. ej. //echo -a $me)',
-        ]) this.line(sid, this.active.sid === sid ? this.active.buffer : STATUS, 'info', l);
+        for (const l of helpLines()) this.line(sid, this.active.sid === sid ? this.active.buffer : STATUS, 'info', l);
         return true;
     }
     return false;

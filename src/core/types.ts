@@ -1,3 +1,4 @@
+import type { ServiceProfile } from './services';
 /** Tipos compartidos entre el núcleo, el proceso principal y la interfaz. */
 import type { DialogView } from './msl/engine';
 
@@ -41,6 +42,8 @@ export interface Settings {
   ignore: string[];
   /** Nicks de los que se avisa cuando entran o salen de la red. */
   notify: string[];
+  /** Nota de cada nick de la lista de avisos (clave: nick en minúsculas). */
+  notifyNotes?: Record<string, string>;
   /** Sistema de ausencia: mensaje por defecto, respuesta automática y sufijo opcional para el nick. */
   awayMessage: string;
   awayAutoReply: boolean;
@@ -55,8 +58,12 @@ export interface Settings {
   joinParts: JoinPartMode;
   /** Excepciones por canal (clave «red|#canal» en minúsculas). */
   joinPartsByChannel: Record<string, JoinPartMode>;
+  /** Servicios personalizados por red (clave: nombre de la red en minúsculas). */
+  services: Record<string, ServiceProfile>;
   /** Comandos asignados a las teclas de función (F1…F12). */
   fkeys: Record<string, string>;
+  /** Motivo de expulsión por defecto (vacío: el KICK va sin motivo). */
+  kickReason?: string;
 }
 
 export type JoinPartMode = 'all' | 'talkers' | 'none';
@@ -90,6 +97,14 @@ export interface NickEntry {
   prefix: string;
 }
 
+/** Lo que el menú de un nick necesita saber de él: su máquina, las máscaras para vetarle y los vetos que le afectan. */
+export interface NickInfo {
+  userhost?: string;
+  /** Máscaras de veto de tipo 0 a 4 (2 = *!*@máquina). */
+  masks: string[];
+  bans: string[];
+}
+
 export interface SessionInfo {
   sid: string;
   name: string;
@@ -98,6 +113,17 @@ export interface SessionInfo {
   /** Retardo con el servidor en segundos (-1 si no se conoce). */
   lag?: number;
   away?: boolean;
+  /** Perfil de servicios detectado para la red (anope, atheme, ergo, hispano…). */
+  services?: string;
+  /** Nombre de la red según el servidor (NETWORK), si lo da. */
+  network?: string;
+  /** Modos de usuario propios («iow»…): con «o» eres operador de red. */
+  umodes?: string;
+  /** ISUPPORT PREFIX («(qaohv)~&@%+») y CHANMODES («beI,k,l,imnpst»), para saber qué modos admite la red. */
+  prefix?: string;
+  chanmodes?: string;
+  /** Lista de avisos en esta red: nicks en línea (minúsculas → desde cuándo, ms), si ya se ha comprobado y cómo. */
+  presence?: { online: Record<string, number>; checked: boolean; method: 'monitor' | 'ison' };
 }
 
 export interface DccInfo {
@@ -112,6 +138,28 @@ export interface DccInfo {
   status: 'offered' | 'waiting' | 'active' | 'done' | 'failed' | 'rejected';
   error?: string;
   path?: string;
+}
+
+/** Entrada de una lista de modos del canal (vetos, excepciones, invitaciones, silenciados…). */
+export interface ModeListEntry {
+  mask: string;
+  by: string;
+  /** Momento en milisegundos (0 si el servidor no lo da). */
+  at: number;
+}
+
+/** Lo que necesita la ventana de modos y tema de un canal. */
+export interface ChannelInfo {
+  channel: string;
+  topic: string;
+  modes: Record<string, string>;
+  /** Modos de lista que admite el servidor (b, e, I, q…). */
+  listModes: string;
+  /** Modos sencillos y con parámetro que admite el servidor. */
+  flagModes: string;
+  paramModes: string;
+  /** Tu prefijo en el canal (@, %, +…), vacío si no tienes ninguno. */
+  myPrefix: string;
 }
 
 export interface ChannelListEntry {
@@ -136,11 +184,17 @@ export type UiEvent =
   | { type: 'dialog'; name: string; view: DialogView | null }
   | { type: 'chanlist'; sid: string; channels: ChannelListEntry[] }
   | { type: 'chanlist:open'; sid: string }
+  | { type: 'chanlist:progress'; sid: string; count: number }
+  | { type: 'chanlist:error'; sid: string; text: string }
+  | { type: 'chancentral:open'; sid: string; channel: string }
+  | { type: 'chanmodes'; sid: string; channel: string; modes: Record<string, string> }
+  | { type: 'modelist'; sid: string; channel: string; mode: string; entries: ModeListEntry[]; error?: string }
+  | { type: 'lastban'; sid: string; channel: string; mask: string | null }
   | { type: 'scripts' }
   | { type: 'settings'; settings: Settings };
 
 export interface Snapshot {
-  sessions: (SessionInfo & { buffers: { name: string; type: BufferType; topic: string; nicks: NickEntry[] }[] })[];
+  sessions: (SessionInfo & { buffers: { name: string; type: BufferType; topic: string; nicks: NickEntry[]; lastBan?: string }[] })[];
   settings: Settings;
   networks: NetworkConfig[];
   dccs: DccInfo[];
@@ -148,6 +202,8 @@ export interface Snapshot {
   windows: string[];
   /** Diálogos de scripts abiertos. */
   dialogs: DialogView[];
+  /** «Onda IRC 0.9.0» (para Ayuda > Acerca de). */
+  version?: string;
 }
 
 export interface ScriptInfo {

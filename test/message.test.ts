@@ -80,4 +80,13 @@ describe('respuestas numéricas', () => {
     expect(duration(45)).toBe('45 s');
     expect(duration(90061)).toBe('1 d 1 h');
   });
+  it('los errores frecuentes salen en español, como error y en su canal', () => {
+    expect(n(':srv 482 yo #noia :You are not channel operator')).toEqual({
+      where: 'channel', channel: '#noia', kind: 'error', text: 'No eres operador de #noia: el servidor ha rechazado el cambio (necesitas @).',
+    });
+    expect(n(':srv 474 yo #cerrado :Cannot join channel (+b)')).toMatchObject({ where: 'active', kind: 'error', text: 'No puedes entrar en #cerrado: estás vetado.' });
+    expect(n(':srv 401 yo pepito :No such nick')?.text).toBe('pepito no está conectado ahora mismo (no hay nadie con ese nick).');
+    // «Tema puesto por…» es información normal (no la letra monoespaciada de las respuestas del servidor)
+    expect(n(':srv 333 yo #albacete jaydem!u@h 1767879817')?.kind).toBe('info');
+  });
 });

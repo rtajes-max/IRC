@@ -8,34 +8,37 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <nav id="menubar" aria-label="Menú principal">
-    <button type="button" data-menu="archivo">Archivo</button>
-    <button type="button" data-menu="ver">Ver</button>
-    <button type="button" data-menu="canal">Canal</button>
-    <button type="button" data-menu="herramientas">Herramientas</button>
-    <button type="button" data-menu="ventana">Ventana</button>
-    <button type="button" data-menu="ayuda">Ayuda</button>
-  </nav>
-  <header id="toolbar">
-    <button id="btn-connect" type="button" class="tb" title="Servidores (conectar)" aria-label="Conectar a un servidor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/></svg></button>
-    <button id="btn-disconnect" type="button" class="tb" title="Desconectar" aria-label="Desconectar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4M4 4l16 16"/></svg></button>
+  <div id="menubar" role="menubar" aria-label="Menú principal">
+    <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="0" data-menu="servidor" data-key="s"><u class="mnemonic">S</u>ervidor</button>
+    <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="-1" data-menu="canal" data-key="c"><u class="mnemonic">C</u>anal</button>
+    <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="-1" data-menu="ver" data-key="v"><u class="mnemonic">V</u>er</button>
+    <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="-1" data-menu="herramientas" data-key="h"><u class="mnemonic">H</u>erramientas</button>
+    <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="-1" data-menu="ventana" data-key="n">Ve<u class="mnemonic">n</u>tana</button>
+    <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="-1" data-menu="ayuda" data-key="y">A<u class="mnemonic">y</u>uda</button>
+  </div>
+  <header id="toolbar" role="toolbar" aria-label="Acciones rápidas">
+    <button id="btn-connect" type="button" class="tb tip-start" tabindex="0" aria-label="Servidores" aria-keyshortcuts="Alt+E" data-tip="Servidores · Alt+E"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M8 7h.01M8 17h.01"/></svg><span class="tb-text">Servidores</span></button>
+    <span class="tb-pair">
+      <button id="btn-conn" type="button" class="tb" tabindex="-1" aria-label="Conectar" data-tip="Conectar"><svg class="ic-plug" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/></svg><svg class="ic-unplug" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4M4 4l16 16"/></svg><span class="tb-text">Conectar</span></button>
+      <button id="btn-conn-menu" type="button" class="tb tb-drop tip-start" tabindex="-1" aria-label="Más opciones de conexión" aria-haspopup="menu" aria-expanded="false" data-tip="Reconectar, desconectar, servidores…"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>
+    </span>
     <span class="sep" aria-hidden="true"></span>
-    <button id="btn-join" type="button" class="tb" title="Entrar en un canal" aria-label="Entrar en un canal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/></svg></button>
-    <button id="btn-list" type="button" class="tb" title="Lista de canales" aria-label="Lista de canales"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
-    <button id="btn-query" type="button" class="tb" title="Conversación privada" aria-label="Conversación privada"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg></button>
-    <button id="btn-away" type="button" class="tb" title="Ausente / volver" aria-label="Ausente / volver"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button>
+    <button id="btn-join" type="button" class="tb" tabindex="-1" aria-label="Entrar en un canal" aria-keyshortcuts="Control+J" data-tip="Entrar en un canal · Ctrl+J"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/></svg><span class="tb-text">Entrar</span></button>
+    <button id="btn-list" type="button" class="tb" tabindex="-1" aria-label="Lista de canales" aria-keyshortcuts="Control+Shift+J" data-tip="Lista de canales · Ctrl+Mayús+J"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span class="tb-text">Lista</span></button>
+    <button id="btn-query" type="button" class="tb" tabindex="-1" aria-label="Conversación privada" aria-keyshortcuts="Control+P" data-tip="Conversación privada · Ctrl+P"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg><span class="tb-text">Privado</span></button>
+    <span class="tb-pair">
+      <button id="btn-away" type="button" class="tb" tabindex="-1" aria-label="Ausente" aria-pressed="false" aria-keyshortcuts="Control+Shift+A" data-tip="Ausente · Ctrl+Mayús+A"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg><span class="tb-text">Ausente</span></button>
+      <button id="btn-away-menu" type="button" class="tb tb-drop" tabindex="-1" aria-label="Más opciones de ausencia" aria-haspopup="menu" aria-expanded="false" data-tip="Mensaje y ajustes de ausencia"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>
+    </span>
+    <span class="sep" id="sep-chan" aria-hidden="true" hidden></span>
+    <button id="btn-modes" type="button" class="tb" tabindex="-1" hidden aria-label="Modos y tema" aria-keyshortcuts="Control+M" data-tip="Modos y tema · Ctrl+M"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/><circle cx="19" cy="19" r="3"/></svg><span class="tb-text">Modos y tema</span></button>
+    <button id="btn-bans" type="button" class="tb" tabindex="-1" hidden aria-label="Vetos del canal" data-tip="Vetos, excepciones e invitaciones"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M6.5 6.5l11 11"/></svg><span class="tb-text">Vetos</span></button>
     <span class="sep" aria-hidden="true"></span>
-    <button id="btn-scripts" type="button" class="tb" title="Scripts" aria-label="Scripts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l-5 6 5 6M16 6l5 6-5 6M13 4l-2 16"/></svg></button>
-    <button id="btn-dcc" type="button" class="tb" title="Transferencias y chats DCC" aria-label="Transferencias y chats DCC"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v14M3 14l4 4 4-4M17 20V6M13 10l4-4 4 4"/></svg><span id="dcc-badge" class="badge" hidden></span></button>
-    <button id="btn-logs" type="button" class="tb" title="Buscar en los registros" aria-label="Buscar en los registros"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11"/></svg></button>
-    <button id="btn-find" type="button" class="tb" title="Buscar en las conversaciones (Ctrl+F)" aria-label="Buscar en las conversaciones (Ctrl+F)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M16 16l5 5"/></svg></button>
-    <span class="sep" aria-hidden="true"></span>
-    <button id="btn-cascade" type="button" class="tb" title="Ventanas en cascada" aria-label="Ventanas en cascada"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="13" height="11" rx="1"/><path d="M8 18h13V8"/></svg></button>
-    <button id="btn-tile" type="button" class="tb" title="Ventanas en mosaico" aria-label="Ventanas en mosaico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg></button>
-    <button id="btn-max" type="button" class="tb" title="Maximizar o restaurar las ventanas" aria-label="Maximizar o restaurar las ventanas"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 8h16"/></svg></button>
+    <button id="btn-find" type="button" class="tb" tabindex="-1" aria-label="Buscar en esta ventana" aria-keyshortcuts="Control+F" data-tip="Buscar en esta ventana · Ctrl+F"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M16 16l5 5"/></svg><span class="tb-text">Buscar</span></button>
+    <button id="btn-windows" type="button" class="tb tb-wide" tabindex="-1" aria-label="Ventanas" aria-haspopup="menu" aria-expanded="false" data-tip="Organizar las ventanas"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="13" height="11" rx="1"/><path d="M8 18h13V8"/></svg><span class="tb-text">Ventanas</span><span class="tb-caret" aria-hidden="true">▾</span></button>
     <span class="spacer"></span>
-    <button id="btn-panel" type="button" class="tb" title="Panel de control" aria-label="Panel de control"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><circle cx="17.5" cy="17.5" r="3.5"/></svg></button>
-    <button id="btn-settings" type="button" class="tb" title="Ajustes" aria-label="Ajustes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+    <button id="btn-dcc" type="button" class="tb tip-end" tabindex="-1" hidden aria-label="Transferencias de archivos" data-tip="Transferencias de archivos"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v14M3 14l4 4 4-4M17 20V6M13 10l4-4 4 4"/></svg><span class="tb-text">Transferencias</span><span id="dcc-badge" class="badge" hidden></span></button>
+    <button id="btn-settings" type="button" class="tb tip-end" tabindex="-1" aria-label="Ajustes" aria-keyshortcuts="Alt+O" data-tip="Ajustes · Alt+O"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span class="tb-text">Ajustes</span></button>
   </header>
   <div id="switchbar" role="tablist" aria-label="Ventanas abiertas"></div>
   <div id="layout">
@@ -47,19 +50,20 @@
   </div>
   <footer id="statusbar">
     <span id="sb-clock" title="Hora"></span>
-    <span id="sb-net"></span>
-    <span id="sb-nick"></span>
+    <button id="sb-net" type="button" aria-haspopup="menu" aria-expanded="false" title="Conexión: reconectar, desconectar, servidores"></button>
+    <button id="sb-nick" type="button" title="Cambiar de nick"></button>
     <span id="sb-lag" title="Retardo con el servidor"></span>
-    <span id="sb-away" hidden>Ausente</span>
+    <button id="sb-away" type="button" hidden title="Volver (dejar de estar ausente)">Ausente · volver</button>
     <button id="sb-note" type="button" hidden></button>
+    <span id="sb-live" role="status" aria-live="polite"></span>
     <span class="spacer"></span>
     <span id="sb-log"></span>
   </footer>
   <div id="context-menu" hidden></div>
   <div id="script-dialogs"></div>
 
-  <dialog id="dlg-servers" class="wide">
-    <h2>Servidores</h2>
+  <dialog id="dlg-servers" aria-labelledby="servers-title" class="wide">
+    <h2 id="servers-title">Servidores</h2>
     <div class="servers">
       <div class="srv-side">
         <input id="srv-filter" type="search" placeholder="Buscar red o servidor" aria-label="Buscar red o servidor">
@@ -78,13 +82,13 @@
     <menu>
       <button type="button" id="srv-restore" hidden>Restaurar redes quitadas</button>
       <span class="spacer"></span>
-      <button class="close">Cerrar</button>
+      <button type="button" class="close">Cerrar</button>
     </menu>
   </dialog>
 
-  <dialog id="dlg-connect">
+  <dialog id="dlg-connect" aria-labelledby="connect-title">
     <form method="dialog" id="connect-form">
-      <h2>Conectar a un servidor</h2>
+      <h2 id="connect-title">Conectar a un servidor</h2>
       <div id="saved-networks"></div>
       <div class="grid">
         <label>Nombre <input name="name" placeholder="Libera.Chat"></label>
@@ -109,8 +113,8 @@
     </form>
   </dialog>
 
-  <dialog id="dlg-scripts" class="wide">
-    <h2>Scripts (compatibles con mIRC)</h2>
+  <dialog id="dlg-scripts" aria-labelledby="scripts-title" class="wide">
+    <h2 id="scripts-title">Scripts (compatibles con mIRC)</h2>
     <div class="scripts">
       <div class="script-list">
         <div id="script-list"></div>
@@ -125,47 +129,42 @@
     <menu>
       <button id="script-delete" class="danger">Eliminar</button>
       <span class="spacer"></span>
-      <button class="close">Cerrar</button>
+      <button type="button" class="close">Cerrar</button>
       <button id="script-save" class="primary">Guardar y cargar</button>
     </menu>
   </dialog>
 
-  <dialog id="dlg-dcc" class="wide">
-    <h2>Transferencias y chats DCC</h2>
+  <dialog id="dlg-dcc" aria-labelledby="dcc-title" class="wide">
+    <h2 id="dcc-title">Transferencias y chats DCC</h2>
     <div id="dcc-list"></div>
-    <menu><button class="close">Cerrar</button></menu>
+    <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
-  <dialog id="dlg-list" class="wide">
-    <h2>Canales de la red</h2>
-    <form id="list-form"><input id="list-filter" placeholder="Filtrar por nombre o tema" aria-label="Filtrar canales"><button type="button" id="list-refresh">Actualizar</button></form>
-    <div id="list-status" class="hint"></div>
-    <div id="list-results"></div>
-    <menu><button class="close">Cerrar</button></menu>
+  <dialog id="dlg-list" aria-labelledby="list-title" class="wide">
+    <h2 id="list-title">Canales de la red</h2>
+    <form id="list-form"><input id="list-filter" placeholder="Filtrar por nombre o tema" aria-label="Filtrar canales" autocomplete="off"><button type="submit" id="list-join" class="primary" disabled>Entrar</button><button type="button" id="list-refresh">Actualizar</button></form>
+    <div id="list-status" class="hint" role="status"></div>
+    <div id="list-head" class="chan-head"><span class="mark" aria-hidden="true"></span><button type="button" data-sort="name">Canal</button><button type="button" data-sort="users">Usuarios</button><button type="button" data-sort="topic">Tema</button></div>
+    <div id="list-results" role="listbox" aria-label="Canales de la red"></div>
+    <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
-  <dialog id="dlg-logs" class="wide">
-    <h2>Buscar en los registros</h2>
+  <dialog id="dlg-logs" aria-labelledby="logs-title" class="wide">
+    <h2 id="logs-title">Buscar en los registros</h2>
     <form id="logs-form"><input id="logs-query" placeholder="Texto que buscar" aria-label="Texto que buscar"><button class="primary">Buscar</button></form>
     <div id="logs-results"></div>
-    <menu><button class="close">Cerrar</button></menu>
+    <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
-  <dialog id="dlg-panel" class="wide">
-    <h2>Panel de control</h2>
-    <div id="panel-grid"></div>
-    <menu><button class="close">Cerrar</button></menu>
-  </dialog>
-
-  <dialog id="dlg-away">
+  <dialog id="dlg-away" aria-labelledby="away-title">
     <form method="dialog" id="away-form">
-      <h2>Sistema de ausencia</h2>
+      <h2 id="away-title">Sistema de ausencia</h2>
       <div class="grid">
         <label class="full">Mensaje de ausencia <input name="awayMessage" maxlength="200"></label>
         <label class="check full"><input name="awayAutoReply" type="checkbox"> Avisar a quien me escriba o me mencione (una vez cada diez minutos)</label>
         <label class="full">Añadir al nick mientras estoy ausente (vacío: no cambiarlo) <input name="awayNickSuffix" maxlength="12" placeholder="|ausente"></label>
       </div>
-      <p class="hint">Al volver verás la lista de quienes te escribieron. Se activa con el icono de la luna, con /away o desde el menú Canal.</p>
+      <p class="hint">Al volver verás la lista de quienes te escribieron. Se activa con el botón Ausente, con Ctrl+Mayús+A, con /away o desde el menú Servidor.</p>
       <menu>
         <button type="button" class="close">Cancelar</button>
         <button type="submit" class="primary">Guardar</button>
@@ -173,32 +172,195 @@
     </form>
   </dialog>
 
-  <dialog id="dlg-fkeys">
+  <dialog id="dlg-fkeys" aria-labelledby="fkeys-title" aria-describedby="fkeys-desc" class="wide">
     <form method="dialog" id="fkeys-form">
-      <h2>Teclas de función</h2>
-      <p class="hint">Comando que se ejecuta en la ventana activa al pulsar cada tecla. Por ejemplo: /join #general, /away, /me saluda.</p>
-      <div class="grid" id="fkeys-grid"></div>
+      <h2 id="fkeys-title">Teclas de función</h2>
+      <p class="hint" id="fkeys-desc">Comando que se ejecuta en la ventana activa al pulsar cada tecla, por ejemplo <code>/join #general</code> o <code>/me saluda</code>.
+        Variables: <code>$snick</code> los nicks seleccionados en la lista de usuarios (separados por comas), <code>$chan</code> el canal activo y <code>$me</code> tu nick.</p>
+      <div class="fkeys-wrap"><table class="fkeys-table" id="fkeys-grid" aria-labelledby="fkeys-title"></table></div>
+      <p id="fkeys-warn" class="hint warn" role="status" aria-live="polite"></p>
       <menu>
+        <button type="button" id="fkeys-template" aria-describedby="fkeys-template-hint">Plantilla de operador</button>
+        <span id="fkeys-template-hint" class="hint">F5 op, F7 quitar op, F8 voz, F9 quitar voz, Mayús+F5 expulsar, Mayús+F9 vetar y expulsar</span>
+        <span class="spacer"></span>
         <button type="button" class="close">Cancelar</button>
-        <button type="submit" class="primary">Guardar</button>
+        <button type="submit" value="ok" class="primary">Guardar</button>
       </menu>
     </form>
   </dialog>
 
-  <dialog id="dlg-ignore">
-    <h2>Ignorados</h2>
+  <dialog id="dlg-ignore" aria-labelledby="ignore-title">
+    <h2 id="ignore-title">Ignorados</h2>
     <form id="ignore-form"><input id="ignore-input" placeholder="Nick o máscara (nick!usuario@host)" aria-label="Nick o máscara que ignorar"><button class="primary">Ignorar</button></form>
     <div id="ignore-list"></div>
-    <menu><button class="close">Cerrar</button></menu>
+    <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
-  <dialog id="dlg-settings">
+  <dialog id="dlg-notify" aria-labelledby="notify-title" class="wide">
+    <h2 id="notify-title">Lista de avisos</h2>
+    <p class="hint">Te avisa cuando estas personas entran o salen de la red, en todas las redes a las que estés conectado.</p>
+    <form id="notify-form" class="notify-add">
+      <input id="notify-nick" placeholder="Nick" aria-label="Nick que vigilar" autocomplete="off" spellcheck="false">
+      <input id="notify-note" placeholder="Nota (opcional): quién es, de qué lo conoces…" aria-label="Nota" autocomplete="off">
+      <button class="primary">Añadir</button>
+    </form>
+    <div id="notify-head" class="notify-row notify-head" aria-hidden="true"><span></span><span>Nick</span><span>Estado</span><span>Nota</span></div>
+    <div id="notify-list" role="listbox" aria-label="Nicks vigilados"></div>
+    <p id="notify-method" class="hint" role="status"></p>
+    <menu>
+      <button type="button" id="notify-query" disabled>Conversación privada</button>
+      <button type="button" id="notify-whois" disabled>Información</button>
+      <button type="button" id="notify-edit" disabled>Cambiar la nota…</button>
+      <button type="button" id="notify-remove" disabled>Quitar</button>
+      <button type="button" class="close">Cerrar</button>
+    </menu>
+  </dialog>
+
+  <dialog id="dlg-chan" aria-labelledby="cc-title" class="wide">
+    <form id="cc-form" method="dialog">
+      <h2 id="cc-title">Modos y tema</h2>
+      <p id="cc-note" class="hint warn" hidden></p>
+      <label class="cc-topic-label">Tema
+        <span class="cc-topic-row">
+          <input id="cc-topic" autocomplete="off" spellcheck="true">
+          <select id="cc-history" aria-label="Temas anteriores"></select>
+        </span>
+      </label>
+      <section id="cc-lists">
+        <div id="cc-tabs" class="cc-tabs" role="tablist"></div>
+        <div id="cc-list" class="cc-list" role="listbox"></div>
+        <p id="cc-list-hint" class="hint"></p>
+        <div class="cc-list-actions">
+          <input id="cc-mask" placeholder="Máscara, p. ej. *!*@máquina o nick!*@*" aria-label="Máscara" autocomplete="off">
+          <button type="button" id="cc-add">Añadir</button>
+          <button type="button" id="cc-edit">Cambiar</button>
+          <button type="button" id="cc-del">Quitar</button>
+          <button type="button" id="cc-refresh">Actualizar</button>
+        </div>
+      </section>
+      <fieldset id="cc-modes-fs" class="cc-modes">
+        <legend>Modos del canal</legend>
+        <div id="cc-modes-box"></div>
+        <p id="cc-other" class="hint"></p>
+      </fieldset>
+      <menu><button type="button" value="cancel" class="close">Cancelar</button><button type="submit" value="ok" class="primary">Aceptar</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-services" aria-labelledby="svc-title" class="wide svc-dialog">
+    <form id="svc-form" method="dialog">
+      <h2 id="svc-title">Servicios de la red</h2>
+      <div class="svc-top">
+        <label class="svc-preset-label">Tipo de servicios <select id="svc-preset"></select></label>
+        <p id="svc-detected" class="hint" role="status"></p>
+      </div>
+      <details class="svc-bots" id="svc-bots-box">
+        <summary>Bots de esta red <span id="svc-bots-sum" class="hint"></span></summary>
+        <div class="svc-bots-grid">
+          <label>Nicks <input id="svc-bot-nick" autocomplete="off" spellcheck="false"></label>
+          <label>Canales <input id="svc-bot-chan" autocomplete="off" spellcheck="false"></label>
+          <label>Registro de canales <input id="svc-bot-reg" autocomplete="off" spellcheck="false"></label>
+          <label>Mensajes (memos) <input id="svc-bot-memo" autocomplete="off" spellcheck="false"></label>
+          <label>Operadores <input id="svc-bot-oper" autocomplete="off" spellcheck="false"></label>
+          <label>Máscaras (vhost) <input id="svc-bot-host" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <p class="hint">Déjalo vacío si la red no tiene ese bot: sus entradas no saldrán en los menús.</p>
+      </details>
+      <div class="svc-tabs-row">
+        <div id="svc-tabs" role="tablist" aria-label="Menú que editar">
+          <button type="button" role="tab" id="svc-tab-user" data-menu="user" aria-controls="svc-panel">Usuario</button>
+          <button type="button" role="tab" id="svc-tab-channel" data-menu="channel" aria-controls="svc-panel">Canal</button>
+          <button type="button" role="tab" id="svc-tab-server" data-menu="server" aria-controls="svc-panel">Mi cuenta</button>
+        </div>
+        <label class="check svc-textmode"><input type="checkbox" id="svc-textmode"> Editar como texto (mIRC)</label>
+      </div>
+      <div id="svc-panel" role="tabpanel">
+        <div id="svc-visual" class="svc-visual">
+          <div id="svc-list" role="listbox" aria-describedby="svc-where"></div>
+          <div class="svc-tools" role="group" aria-label="Cambiar la entrada elegida">
+            <button type="button" id="svc-add">Añadir…</button>
+            <button type="button" id="svc-addsub">Submenú…</button>
+            <button type="button" id="svc-addsep">Separador</button>
+            <hr>
+            <button type="button" id="svc-edit" title="Intro o F2">Editar…</button>
+            <button type="button" id="svc-up" title="Alt+↑">Subir</button>
+            <button type="button" id="svc-down" title="Alt+↓">Bajar</button>
+            <button type="button" id="svc-in" title="Alt+→">Meter en el submenú</button>
+            <button type="button" id="svc-out" title="Alt+←">Sacar del submenú</button>
+            <button type="button" id="svc-del" class="danger" title="Supr">Quitar</button>
+          </div>
+        </div>
+        <p id="svc-where" class="svc-where hint" aria-live="polite"></p>
+        <div id="svc-text" class="svc-text" hidden>
+          <textarea id="svc-textarea" spellcheck="false" aria-label="Menú en sintaxis de popups de mIRC"></textarea>
+          <details class="svc-syntax"><summary>Sintaxis</summary>
+            <p>Una línea por entrada: <code>Etiqueta:comando</code>. Una línea con solo <code>-</code> es un separador. Una etiqueta sin comando abre un submenú; lo que va dentro lleva un punto más al principio (<code>.Ver:…</code>).</p>
+            <p>En los comandos: <code>$chanbot</code>, <code>$nickbot</code>, <code>$regbot</code>, <code>$memobot</code>, <code>$operbot</code> y <code>$hostbot</code> son los bots de la red; <code>$chan</code> el canal, <code>$nick</code> el usuario y <code>$me</code> tu nick. <code>$?="Pregunta"</code> pregunta antes de enviar. Varios comandos se separan con <code>|</code>.</p>
+          </details>
+        </div>
+      </div>
+      <menu><button type="button" id="svc-reset">Volver a lo detectado</button><span class="spacer"></span><button type="button" value="cancel" class="close">Cancelar</button><button type="submit" value="ok" class="primary">Guardar</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-ask" aria-labelledby="ask-title">
+    <form method="dialog">
+      <h2 id="ask-title"></h2>
+      <div id="ask-fields" class="ask-fields"></div>
+      <p id="ask-hint" class="hint" hidden></p>
+      <menu><button type="button" value="cancel" class="close">Cancelar</button><button type="submit" value="ok" id="ask-ok" class="primary">Aceptar</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-keys" aria-labelledby="keys-title" class="wide">
+    <h2 id="keys-title">Atajos de teclado</h2>
+    <div id="keys-list" class="keys-list" tabindex="0" aria-label="Lista de atajos"></div>
+    <menu><button type="button" class="close">Cerrar</button></menu>
+  </dialog>
+
+  <dialog id="dlg-steps" aria-labelledby="steps-title" class="wide">
+    <h2 id="steps-title">Primeros pasos</h2>
+    <div class="help-body" tabindex="0" aria-labelledby="steps-title">
+      <ol class="steps">
+        <li><strong>Conectar a una red.</strong> Servidor &gt; Servidores… (<kbd>Alt+E</kbd>) y doble clic en una red, o escribe <code>/server RogerNet</code>. El botón de la barra conecta y desconecta; desconectar siempre pregunta.</li>
+        <li><strong>Entrar en un canal.</strong> Canal &gt; Entrar en un canal… (<kbd>Ctrl+J</kbd>) y escribe su nombre, o elige uno en Canal &gt; Lista de canales… (<kbd>Ctrl+Mayús+J</kbd>) con doble clic o Intro.</li>
+        <li><strong>Hablar.</strong> Escribe en la caja de abajo y pulsa Intro. Tab completa un nick a medio escribir; <kbd>Ctrl+B</kbd>, <kbd>Ctrl+K</kbd> y compañía dan formato y color.</li>
+        <li><strong>Conversación privada.</strong> Doble clic en un nick (en la lista o en la conversación), Intro sobre él en la lista, o Canal &gt; Conversación privada… (<kbd>Ctrl+P</kbd>).</li>
+        <li><strong>Hacer algo con alguien.</strong> Clic derecho en su nick (o <kbd>Mayús+F10</kbd> / tecla Menú): información, mencionar, ignorar y, si eres @, dar op o voz, expulsar y vetar.</li>
+        <li><strong>Ignorar a alguien.</strong> Clic derecho en su nick &gt; Ignorar. Para dejar de ignorarle, desmarca la misma casilla o ve a Herramientas &gt; Ignorados…</li>
+        <li><strong>Modos y tema del canal.</strong> Doble clic en la conversación del canal o <kbd>Ctrl+M</kbd>.</li>
+        <li><strong>Cambiar de ventana.</strong> Pestañas de abajo, <kbd>Ctrl+Tab</kbd>, <kbd>Ctrl+1</kbd>…<kbd>Ctrl+9</kbd> o <kbd>Ctrl+G</kbd> para buscarla por nombre. La × de cada pestaña la cierra.</li>
+        <li><strong>Todo con el teclado.</strong> <kbd>F10</kbd> o <kbd>Alt</kbd> llevan a la barra de menús, <kbd>F6</kbd> salta entre zonas y <kbd>F1</kbd> enseña todos los atajos.</li>
+      </ol>
+    </div>
+    <menu><button type="button" id="steps-keys">Atajos de teclado…</button><span class="spacer"></span><button type="button" class="close">Cerrar</button></menu>
+  </dialog>
+
+  <dialog id="dlg-commands" aria-labelledby="commands-title" class="wide">
+    <h2 id="commands-title">Comandos</h2>
+    <p class="hint">Se escriben en la caja de texto. Lo que va entre corchetes es opcional. Con <code>/help</code> verás un resumen en la ventana donde lo escribas.</p>
+    <div id="commands-list" class="help-body keys-list" tabindex="0" aria-label="Lista de comandos"></div>
+    <menu><button type="button" class="close">Cerrar</button></menu>
+  </dialog>
+
+  <dialog id="dlg-about" aria-labelledby="about-title" aria-describedby="about-text">
+    <h2 id="about-title">Acerca de Onda IRC</h2>
+    <p id="about-version" class="about-version"></p>
+    <p id="about-text">Cliente IRC de escritorio con las funciones clásicas de mIRC, scripts compatibles con mIRC y soporte para el IRC moderno (IRCv3, TLS, SASL). Hecho con Electron y TypeScript.</p>
+    <p class="hint">Solo se conecta a los servidores IRC que configuras y, en un DCC, directamente a la otra persona.</p>
+    <menu><span class="spacer"></span><button type="button" class="close">Cerrar</button></menu>
+  </dialog>
+
+  <dialog id="dlg-settings" aria-labelledby="settings-title" class="wide">
     <form method="dialog" id="settings-form">
-      <h2>Ajustes</h2>
+      <h2 id="settings-title">Ajustes</h2>
+      <nav id="settings-more" class="settings-more" aria-label="Más ajustes"></nav>
+      <h3 class="settings-sub">Generales</h3>
       <div class="grid">
-        <label>Nick por defecto <input name="nick" required></label>
+        <label>Nick por defecto <input name="nick" required autofocus spellcheck="false"></label>
         <label>Nombre real <input name="realname"></label>
         <label>Mensaje al salir <input name="quitMessage"></label>
+        <label>Motivo de expulsión por defecto <input name="kickReason" placeholder="sin motivo"></label>
         <label>Tema
           <select name="theme"><option value="dark">Oscuro</option><option value="light">Claro</option><option value="classic">Clásico</option></select>
         </label>
