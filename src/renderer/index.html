@@ -58,8 +58,8 @@
   <div id="context-menu" hidden></div>
   <div id="script-dialogs"></div>
 
-  <dialog id="dlg-servers" class="wide">
-    <h2>Servidores</h2>
+  <dialog id="dlg-servers" aria-labelledby="servers-title" class="wide">
+    <h2 id="servers-title">Servidores</h2>
     <div class="servers">
       <div class="srv-side">
         <input id="srv-filter" type="search" placeholder="Buscar red o servidor" aria-label="Buscar red o servidor">
@@ -78,13 +78,13 @@
     <menu>
       <button type="button" id="srv-restore" hidden>Restaurar redes quitadas</button>
       <span class="spacer"></span>
-      <button class="close">Cerrar</button>
+      <button type="button" class="close">Cerrar</button>
     </menu>
   </dialog>
 
-  <dialog id="dlg-connect">
+  <dialog id="dlg-connect" aria-labelledby="connect-title">
     <form method="dialog" id="connect-form">
-      <h2>Conectar a un servidor</h2>
+      <h2 id="connect-title">Conectar a un servidor</h2>
       <div id="saved-networks"></div>
       <div class="grid">
         <label>Nombre <input name="name" placeholder="Libera.Chat"></label>
@@ -109,8 +109,8 @@
     </form>
   </dialog>
 
-  <dialog id="dlg-scripts" class="wide">
-    <h2>Scripts (compatibles con mIRC)</h2>
+  <dialog id="dlg-scripts" aria-labelledby="scripts-title" class="wide">
+    <h2 id="scripts-title">Scripts (compatibles con mIRC)</h2>
     <div class="scripts">
       <div class="script-list">
         <div id="script-list"></div>
@@ -125,41 +125,42 @@
     <menu>
       <button id="script-delete" class="danger">Eliminar</button>
       <span class="spacer"></span>
-      <button class="close">Cerrar</button>
+      <button type="button" class="close">Cerrar</button>
       <button id="script-save" class="primary">Guardar y cargar</button>
     </menu>
   </dialog>
 
-  <dialog id="dlg-dcc" class="wide">
-    <h2>Transferencias y chats DCC</h2>
+  <dialog id="dlg-dcc" aria-labelledby="dcc-title" class="wide">
+    <h2 id="dcc-title">Transferencias y chats DCC</h2>
     <div id="dcc-list"></div>
-    <menu><button class="close">Cerrar</button></menu>
+    <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
-  <dialog id="dlg-list" class="wide">
-    <h2>Canales de la red</h2>
-    <form id="list-form"><input id="list-filter" placeholder="Filtrar por nombre o tema" aria-label="Filtrar canales"><button type="button" id="list-refresh">Actualizar</button></form>
-    <div id="list-status" class="hint"></div>
-    <div id="list-results"></div>
-    <menu><button class="close">Cerrar</button></menu>
+  <dialog id="dlg-list" aria-labelledby="list-title" class="wide">
+    <h2 id="list-title">Canales de la red</h2>
+    <form id="list-form"><input id="list-filter" placeholder="Filtrar por nombre o tema" aria-label="Filtrar canales" autocomplete="off"><button type="submit" id="list-join" class="primary" disabled>Entrar</button><button type="button" id="list-refresh">Actualizar</button></form>
+    <div id="list-status" class="hint" role="status"></div>
+    <div id="list-head" class="chan-head"><span class="mark" aria-hidden="true"></span><button type="button" data-sort="name">Canal</button><button type="button" data-sort="users">Usuarios</button><button type="button" data-sort="topic">Tema</button></div>
+    <div id="list-results" role="listbox" aria-label="Canales de la red"></div>
+    <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
-  <dialog id="dlg-logs" class="wide">
-    <h2>Buscar en los registros</h2>
+  <dialog id="dlg-logs" aria-labelledby="logs-title" class="wide">
+    <h2 id="logs-title">Buscar en los registros</h2>
     <form id="logs-form"><input id="logs-query" placeholder="Texto que buscar" aria-label="Texto que buscar"><button class="primary">Buscar</button></form>
     <div id="logs-results"></div>
-    <menu><button class="close">Cerrar</button></menu>
+    <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
-  <dialog id="dlg-panel" class="wide">
-    <h2>Panel de control</h2>
+  <dialog id="dlg-panel" aria-labelledby="panel-title" class="wide">
+    <h2 id="panel-title">Panel de control</h2>
     <div id="panel-grid"></div>
-    <menu><button class="close">Cerrar</button></menu>
+    <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
-  <dialog id="dlg-away">
+  <dialog id="dlg-away" aria-labelledby="away-title">
     <form method="dialog" id="away-form">
-      <h2>Sistema de ausencia</h2>
+      <h2 id="away-title">Sistema de ausencia</h2>
       <div class="grid">
         <label class="full">Mensaje de ausencia <input name="awayMessage" maxlength="200"></label>
         <label class="check full"><input name="awayAutoReply" type="checkbox"> Avisar a quien me escriba o me mencione (una vez cada diez minutos)</label>
@@ -173,9 +174,9 @@
     </form>
   </dialog>
 
-  <dialog id="dlg-fkeys">
+  <dialog id="dlg-fkeys" aria-labelledby="fkeys-title">
     <form method="dialog" id="fkeys-form">
-      <h2>Teclas de función</h2>
+      <h2 id="fkeys-title">Teclas de función</h2>
       <p class="hint">Comando que se ejecuta en la ventana activa al pulsar cada tecla. Por ejemplo: /join #general, /away, /me saluda.</p>
       <div class="grid" id="fkeys-grid"></div>
       <menu>
@@ -185,14 +186,14 @@
     </form>
   </dialog>
 
-  <dialog id="dlg-ignore">
-    <h2>Ignorados</h2>
+  <dialog id="dlg-ignore" aria-labelledby="ignore-title">
+    <h2 id="ignore-title">Ignorados</h2>
     <form id="ignore-form"><input id="ignore-input" placeholder="Nick o máscara (nick!usuario@host)" aria-label="Nick o máscara que ignorar"><button class="primary">Ignorar</button></form>
     <div id="ignore-list"></div>
-    <menu><button class="close">Cerrar</button></menu>
+    <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
-  <dialog id="dlg-chan" class="wide">
+  <dialog id="dlg-chan" aria-labelledby="cc-title" class="wide">
     <form id="cc-form" method="dialog">
       <h2 id="cc-title">Modos y tema</h2>
       <p id="cc-note" class="hint warn" hidden></p>
@@ -219,11 +220,11 @@
         <div id="cc-modes-box"></div>
         <p id="cc-other" class="hint"></p>
       </fieldset>
-      <menu><button value="cancel" class="close">Cancelar</button><button value="ok" class="primary">Aceptar</button></menu>
+      <menu><button type="button" value="cancel" class="close">Cancelar</button><button type="submit" value="ok" class="primary">Aceptar</button></menu>
     </form>
   </dialog>
 
-  <dialog id="dlg-services" class="wide">
+  <dialog id="dlg-services" aria-labelledby="svc-title" class="wide">
     <form id="svc-form" method="dialog">
       <h2 id="svc-title">Servicios de la red</h2>
       <p id="svc-detected" class="hint"></p>
@@ -247,21 +248,22 @@
       <p class="hint">Como los popups de mIRC: una línea <code>Etiqueta:comando</code>, <code>-</code> para separar y puntos al principio para submenús.
         En los comandos: <code>$chanbot</code> <code>$nickbot</code> <code>$regbot</code> <code>$memobot</code> <code>$operbot</code> <code>$hostbot</code> (los bots de arriba),
         <code>$chan</code>, <code>$nick</code>, <code>$me</code> y <code>$?="Pregunta"</code> para preguntar antes de enviar. Varios comandos, separados con <code> | </code>.</p>
-      <menu><button type="button" id="svc-reset">Volver a lo detectado</button><span class="spacer"></span><button value="cancel" class="close">Cancelar</button><button value="ok" class="primary">Guardar</button></menu>
+      <menu><button type="button" id="svc-reset">Volver a lo detectado</button><span class="spacer"></span><button type="button" value="cancel" class="close">Cancelar</button><button type="submit" value="ok" class="primary">Guardar</button></menu>
     </form>
   </dialog>
 
-  <dialog id="dlg-ask">
+  <dialog id="dlg-ask" aria-labelledby="ask-title">
     <form method="dialog">
       <h2 id="ask-title"></h2>
       <div id="ask-fields" class="ask-fields"></div>
-      <menu><button value="cancel" class="close">Cancelar</button><button value="ok" class="primary">Aceptar</button></menu>
+      <p id="ask-hint" class="hint" hidden></p>
+      <menu><button type="button" value="cancel" class="close">Cancelar</button><button type="submit" value="ok" id="ask-ok" class="primary">Aceptar</button></menu>
     </form>
   </dialog>
 
-  <dialog id="dlg-settings">
+  <dialog id="dlg-settings" aria-labelledby="settings-title">
     <form method="dialog" id="settings-form">
-      <h2>Ajustes</h2>
+      <h2 id="settings-title">Ajustes</h2>
       <div class="grid">
         <label>Nick por defecto <input name="nick" required></label>
         <label>Nombre real <input name="realname"></label>

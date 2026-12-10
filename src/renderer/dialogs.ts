@@ -3,17 +3,25 @@ import { stripFormatting } from '../core/irc/formatting';
 import type { ChannelListEntry, DccInfo, NetworkConfig, ScriptInfo, Settings } from '../core/types';
 import { $, el } from './dom';
 import { fmtSize } from './format';
-import { LOCAL, STATUS, dccs, send, sessions, st } from './state';
+import { ChanSort, ChanSortKey, nextSort, normalizeChannels, pushRecent, visibleChannels } from './logic';
+import { showMenu } from './menu';
+import { LOCAL, STATUS, dccs, getBuffer, send, sessions, st } from './state';
 
 export function dialog(id: string): HTMLDialogElement {
   return $<HTMLDialogElement>(id);
 }
+// Cancelar/Cerrar no es nunca el botón por defecto (son type=button): Enter acepta y Esc o Cancelar cierran sin hacer nada.
 document.querySelectorAll<HTMLButtonElement>('dialog .close').forEach((b) =>
   b.addEventListener('click', (e) => {
     e.preventDefault();
-    b.closest('dialog')!.close();
+    b.closest('dialog')!.close('cancel');
   }),
 );
+
+/** Momento en que se cerró el último diálogo: evita que el final de un doble clic caiga en lo que hay debajo. */
+let lastDialogClose = -Infinity;
+document.querySelectorAll('dialog').forEach((d) => d.addEventListener('close', () => (lastDialogClose = performance.now())));
+export const msSinceDialogClose = () => performance.now() - lastDialogClose;
 
 // Conectar
 function fillConnect(n: Partial<NetworkConfig>): void {
@@ -354,10 +362,73 @@ export function chanListError(sid: string, text: string): void {
   if (listSid === sid) renderChanList();
 }
 
+/** Orden de la lista (por defecto, de más a menos usuarios) y canal seleccionado en ella. */
+let chanSort: ChanSort = { key: 'users', dir: -1 };
+let selectedChan = '';
+const SORT_LABELS: Record<ChanSortKey, string> = { name: 'Canal', users: 'Usuarios', topic: 'Tema' };
+
+/** ¿Estoy ya en ese canal de la conexión de la lista? */
+const joinedHere = (name: string) => getBuffer(listSid, name)?.type === 'channel';
+
+function joinFromList(name: string, close: boolean): void {
+  void window.onda.invoke('input', listSid, STATUS, `/join ${name}`);
+  if (close) dialog('dlg-list').close();
+}
+
+function chanRows(): HTMLElement[] {
+  return [...$('list-results').querySelectorAll<HTMLElement>('.chan-row')];
+}
+
+function selectChanRow(row: HTMLElement | undefined, focus = true): void {
+  if (!row) return;
+  selectedChan = row.dataset.name ?? '';
+  for (const r of chanRows()) {
+    const on = r === row;
+    r.setAttribute('aria-selected', String(on));
+    r.tabIndex = on ? 0 : -1;
+  }
+  $('list-results').setAttribute('aria-activedescendant', row.id);
+  $<HTMLButtonElement>('list-join').disabled = false;
+  if (focus) row.focus();
+  row.scrollIntoView({ block: 'nearest' });
+}
+
+function chanRowMenu(row: HTMLElement, x: number, y: number): void {
+  const name = row.dataset.name ?? '';
+  selectChanRow(row, false);
+  showMenu(x, y, [
+    ['Entrar', () => joinFromList(name, true)],
+    ['Entrar sin cerrar la lista', () => {
+      joinFromList(name, false);
+      row.focus();
+    }],
+    null,
+    ['Copiar el nombre', () => window.onda.invoke('clipboard:write', name)],
+  ]);
+}
+
+function renderSortHead(): void {
+  for (const b of $('list-head').querySelectorAll<HTMLButtonElement>('button')) {
+    const k = b.dataset.sort as ChanSortKey;
+    const on = chanSort.key === k;
+    b.classList.toggle('on', on);
+    b.replaceChildren(SORT_LABELS[k]);
+    if (on) b.append(el('span', 'sort-arrow', chanSort.dir === 1 ? '▲' : '▼'));
+    b.querySelector('.sort-arrow')?.setAttribute('aria-hidden', 'true');
+    b.setAttribute('aria-pressed', String(on));
+    b.title = `Ordenar por ${SORT_LABELS[k].toLowerCase()}`;
+  }
+}
+
 export function renderChanList(): void {
   const all = chanLists.get(listSid);
   const out = $('list-results');
+  const hadFocus = out.contains(document.activeElement);
+  const scroll = out.scrollTop;
   out.replaceChildren();
+  out.removeAttribute('aria-activedescendant');
+  $<HTMLButtonElement>('list-join').disabled = true;
+  renderSortHead();
   const status = $('list-status');
   status.classList.remove('error');
   if (!all) {
@@ -370,24 +441,80 @@ export function renderChanList(): void {
     return;
   }
   listProgress.delete(listSid);
-  const q = $<HTMLInputElement>('list-filter').value.trim().toLowerCase();
-  const hits = q ? all.filter((c) => c.name.toLowerCase().includes(q) || c.topic.toLowerCase().includes(q)) : all;
-  $('list-status').textContent = `${hits.length} de ${all.length} canales${hits.length > 500 ? ' (se muestran los 500 con más usuarios)' : ''}. Pulsa uno para entrar.`;
-  for (const c of hits.slice(0, 500)) {
-    const row = el('button', 'chan-row');
-    row.type = 'button';
-    row.append(el('span', 'n', c.name), el('span', 'u', String(c.users)), el('span', 't', stripFormatting(c.topic)));
-    row.title = stripFormatting(c.topic);
-    row.addEventListener('click', () => {
-      void window.onda.invoke('input', listSid, STATUS, `/join ${c.name}`);
-      dialog('dlg-list').close();
+  const hits = visibleChannels(all, $<HTMLInputElement>('list-filter').value, chanSort, stripFormatting);
+  const total = all.filter((c) => !/^&server$/i.test(c.name)).length;
+  status.textContent = `${hits.length} de ${total} canales${hits.length > 500 ? ' (se muestran los 500 primeros)' : ''}. Doble clic o Intro para entrar.`;
+  let selected: HTMLElement | undefined;
+  hits.slice(0, 500).forEach((c, n) => {
+    const joined = joinedHere(c.name);
+    const topic = stripFormatting(c.topic);
+    const row = el('div', 'chan-row' + (joined ? ' joined' : ''));
+    row.id = `chan-opt-${n}`;
+    row.dataset.name = c.name;
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', 'false');
+    row.tabIndex = -1;
+    const mark = el('span', 'mark', joined ? '✓' : '');
+    mark.setAttribute('aria-hidden', 'true');
+    row.append(mark, el('span', 'n', c.name), el('span', 'u', String(c.users)), el('span', 't', topic));
+    row.setAttribute('aria-label', `${c.name}, ${c.users} ${c.users === 1 ? 'usuario' : 'usuarios'}${joined ? ', ya estás dentro' : ''}${topic ? `. ${topic}` : ''}`);
+    row.title = joined ? `Ya estás en ${c.name}${topic ? ` · ${topic}` : ''}` : topic;
+    row.addEventListener('click', () => selectChanRow(row));
+    row.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      joinFromList(c.name, true);
     });
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      chanRowMenu(row, e.clientX, e.clientY);
+    });
+    if (selectedChan && c.name.toLowerCase() === selectedChan.toLowerCase()) selected = row;
     out.append(row);
-  }
+  });
+  const first = out.querySelector<HTMLElement>('.chan-row');
+  if (first && !selected) first.tabIndex = 0;
+  if (selected) selectChanRow(selected, hadFocus);
+  else if (hadFocus) first?.focus();
+  out.scrollTop = scroll;
 }
+
+// Teclado de la lista: flechas, Inicio/Fin y RePág/AvPág mueven la selección; Intro entra; Mayús+F10 o la tecla Menú abren su menú.
+$('list-results').addEventListener('keydown', (e) => {
+  const rows = chanRows();
+  if (!rows.length) return;
+  const cur = rows.findIndex((r) => r.getAttribute('aria-selected') === 'true');
+  const go = (i: number) => {
+    e.preventDefault();
+    selectChanRow(rows[Math.max(0, Math.min(rows.length - 1, i))]);
+  };
+  if (e.key === 'ArrowDown') go(cur + 1);
+  else if (e.key === 'ArrowUp') go(cur < 0 ? 0 : cur - 1);
+  else if (e.key === 'Home') go(0);
+  else if (e.key === 'End') go(rows.length - 1);
+  else if (e.key === 'PageDown') go(cur + 10);
+  else if (e.key === 'PageUp') go(cur - 10);
+  else if (e.key === 'Enter' && cur >= 0) {
+    e.preventDefault();
+    joinFromList(rows[cur].dataset.name ?? '', true);
+  } else if ((e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu') {
+    const row = rows[cur] ?? (e.target as HTMLElement).closest<HTMLElement>('.chan-row');
+    if (!row) return;
+    e.preventDefault();
+    const r = row.getBoundingClientRect();
+    chanRowMenu(row, r.left + 24, r.bottom);
+  }
+});
+$('list-head').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-sort]');
+  if (!b) return;
+  chanSort = nextSort(chanSort, b.dataset.sort as ChanSortKey);
+  renderChanList();
+});
 
 /** Abre la lista de canales de una conexión, vacía y «pidiendo…» hasta que lleguen los datos. */
 export function openChanList(sid: string, loading: boolean): void {
+  if (listSid !== sid) selectedChan = '';
   listSid = sid;
   if (loading) {
     chanLists.delete(sid);
@@ -421,7 +548,24 @@ $('btn-list').addEventListener('click', () => {
 });
 $('list-refresh').addEventListener('click', requestChanList);
 $('list-filter').addEventListener('input', renderChanList);
-$('list-form').addEventListener('submit', (e) => e.preventDefault());
+// «Entrar» (y Enter en el filtro): entra en el canal seleccionado; sin selección, en el único que quede o va a la lista.
+$('list-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const rows = chanRows();
+  const sel = rows.find((r) => r.getAttribute('aria-selected') === 'true') ?? (rows.length === 1 ? rows[0] : undefined);
+  if (sel) joinFromList(sel.dataset.name ?? '', true);
+  else selectChanRow(rows[0]);
+});
+$('list-filter').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    const rows = chanRows();
+    selectChanRow(rows.find((r) => r.getAttribute('aria-selected') === 'true') ?? rows[0]);
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    $<HTMLFormElement>('list-form').requestSubmit();
+  }
+});
 
 // Transferencias y registros
 $('btn-dcc').addEventListener('click', () => {
@@ -451,26 +595,97 @@ $('logs-form').addEventListener('submit', async (e) => {
 export interface AskField {
   label: string;
   value?: string;
+  /** Sugerencias (se ofrecen al escribir, como un autocompletado). */
+  options?: string[];
+  placeholder?: string;
+  /** Campo obligatorio: con él vacío, Enter no acepta. */
+  required?: boolean;
+  password?: boolean;
 }
 
-export function askFields(title: string, fields: AskField[]): Promise<string[] | null> {
+/**
+ * Diálogo con uno o varios campos. Enter acepta y Esc o Cancelar cierran: devuelve los valores (sin espacios
+ * alrededor) o null si se cancela. `ok` cambia el texto del botón de aceptar («Entrar», «Cambiar»…).
+ */
+export function askFields(title: string, fields: AskField[], opts: { ok?: string; hint?: string } = {}): Promise<string[] | null> {
   const dlg = dialog('dlg-ask');
   $('ask-title').textContent = title;
+  $('ask-ok').textContent = opts.ok ?? 'Aceptar';
+  const hint = $('ask-hint');
+  hint.textContent = opts.hint ?? '';
+  hint.hidden = !opts.hint;
   const box = $('ask-fields');
   box.replaceChildren();
-  const inputs = fields.map((f) => {
+  const inputs = fields.map((f, n) => {
     const label = el('label', '', f.label);
     const input = el('input');
     input.value = f.value ?? '';
-    if (/contraseña|password/i.test(f.label)) input.type = 'password';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    if (f.placeholder) input.placeholder = f.placeholder;
+    if (f.required) input.required = true;
+    if (f.password || /contraseña|password/i.test(f.label)) input.type = 'password';
     label.append(input);
+    if (f.options?.length) {
+      const list = el('datalist');
+      list.id = `ask-options-${n}`;
+      for (const o of f.options) {
+        const opt = el('option');
+        opt.value = o;
+        list.append(opt);
+      }
+      input.setAttribute('list', list.id);
+      label.append(list);
+    }
     box.append(label);
     return input;
   });
   dlg.returnValue = '';
   dlg.showModal();
+  inputs[0]?.focus();
   inputs[0]?.select();
   return new Promise((resolve) => {
     dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok' ? inputs.map((i) => i.value.trim()) : null), { once: true });
   });
+}
+
+// ------------------------------------------------------------- entrar en un canal
+const RECENT_KEY = 'onda.recientes';
+
+/** Los 10 últimos canales en los que has entrado (en este equipo). */
+export function recentChannels(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]');
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rememberChannel(name: string): void {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(pushRecent(recentChannels(), name)));
+  } catch {
+    // sin almacenamiento: no se recuerdan
+  }
+}
+
+/**
+ * Diálogo único de «Entrar en un canal»: sugiere los canales recientes en los que no estás ya y añade «#»
+ * si falta. Lo usan el icono, el menú Canal y el menú de la ventana del servidor. Nunca toca la caja de texto.
+ */
+export async function askJoin(sid: string, buffer: string): Promise<void> {
+  const s = sessions.get(sid);
+  const here = new Set([...(s?.buffers.values() ?? [])].filter((b) => b.type === 'channel').map((b) => b.name.toLowerCase()));
+  const v = await askFields(
+    s && sid !== LOCAL ? `Entrar en un canal de ${s.info.name}` : 'Entrar en un canal',
+    [
+      { label: 'Canal (o varios, separados por comas)', placeholder: '#canal', required: true, options: recentChannels().filter((c) => !here.has(c.toLowerCase())) },
+      { label: 'Clave (solo si el canal la pide)', password: true },
+    ],
+    { ok: 'Entrar' },
+  );
+  const chans = v ? normalizeChannels(v[0]) : '';
+  if (!chans) return;
+  void window.onda.invoke('input', sid, buffer, `/join ${chans}${v![1] ? ' ' + v![1] : ''}`);
 }

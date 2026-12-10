@@ -439,11 +439,26 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 18px 0
 .hit { padding: 4px 0; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
 .hit .where { color: var(--accent); margin-right: 8px; }
 #list-results { max-height: 50vh; overflow-y: auto; margin-top: 8px; padding: 4px; border: 1px solid var(--btn-edge); border-radius: var(--radius); background: var(--bg); box-shadow: var(--well); }
-.chan-row { display: flex; gap: 10px; width: 100%; padding: 4px 8px; border-color: transparent; background: none; box-shadow: none; text-align: left; border-radius: 7px; }
-.chan-row:hover { border-color: var(--btn-edge); background: linear-gradient(var(--btn-top), var(--btn-bottom)); box-shadow: var(--raise); }
-.chan-row .n { flex: none; width: 34%; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chan-row .u { flex: none; width: 48px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
-.chan-row .t { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chan-head, .chan-row { display: grid; grid-template-columns: 1.4em minmax(0, 34%) 72px minmax(0, 1fr); gap: 10px; align-items: center; }
+.chan-head { margin-top: 8px; padding: 0 13px 0 9px; }
+.chan-head button { padding: 2px 6px; font-size: 0.86em; font-weight: 600; color: var(--muted); text-align: left; border-color: transparent; background: none; box-shadow: none; }
+.chan-head button[data-sort='users'] { text-align: right; }
+.chan-head button.on { color: var(--text); }
+.chan-head button:hover { color: var(--text); text-decoration: underline; }
+.chan-head .sort-arrow { margin-left: 4px; font-size: 0.85em; }
+#list-results { margin-top: 2px; }
+.chan-row { width: 100%; padding: 4px 8px; border: 1px solid transparent; border-radius: 7px; cursor: default; user-select: none; }
+.chan-row:hover { border-color: var(--btn-edge); background: var(--panel-2); }
+.chan-row[aria-selected='true'] { border-color: var(--accent-deep); background: var(--accent); color: var(--accent-text); }
+:root:not([data-theme='dark']) .chan-row[aria-selected='true'] { background: var(--accent-deep); }
+.chan-row[aria-selected='true'] .u, .chan-row[aria-selected='true'] .t { color: inherit; }
+.chan-row:focus { outline: none; }
+.chan-row:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.chan-row .mark { text-align: center; font-weight: 700; }
+.chan-row .n { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chan-row.joined .n { font-weight: 800; }
+.chan-row .u { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chan-row .t { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 #panel-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 12px; }
 #panel-grid button { display: flex; flex-direction: column; align-items: center; gap: 9px; padding: 16px 8px 13px; border-radius: 14px; text-align: center; }
@@ -579,6 +594,13 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 18px 0
 #cc-other { margin: 6px 0 0; }
 .ask-fields label { display: block; margin-bottom: 10px; }
 .ask-fields input { display: block; width: 100%; margin-top: 4px; }
+#ask-hint { margin: 0; }
+
+/* Paleta de colores de Ctrl+K en la caja de texto */
+.color-palette { position: fixed; z-index: 60; display: grid; grid-template-columns: repeat(8, 26px); gap: 4px; padding: 8px; background: var(--panel); color: var(--text); border: 1px solid var(--btn-edge); border-radius: 10px; box-shadow: var(--float); }
+.color-palette[hidden] { display: none; }
+.color-palette .swatch { width: 26px; height: 22px; padding: 0; border: 1px solid rgba(0, 0, 0, 0.35); border-radius: 5px; box-shadow: none; font-size: 11px; font-variant-numeric: tabular-nums; line-height: 1; }
+.color-palette .palette-hint { grid-column: 1 / -1; margin-top: 2px; font-size: 0.8em; color: var(--muted); }
 
 /* ------------------------------------------------------------ Servicios de la red */
 .svc-preset-label { display: flex; align-items: center; gap: 10px; font-weight: 600; }

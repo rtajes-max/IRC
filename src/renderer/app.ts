@@ -1,4 +1,4 @@
-import { stripFormatting } from '../core/irc/formatting';
+import { MIRC_COLORS, stripFormatting } from '../core/irc/formatting';
 import type {
   BufferType, ChannelListEntry, DccInfo, JoinPartMode, Line, NetworkConfig, NickEntry, ScriptInfo, SessionInfo, Settings, Snapshot, UiEvent,
 } from '../core/types';
@@ -9,13 +9,17 @@ import { syncDialog } from './script-dialogs';
 import { openServers } from './servers';
 import { chanCentralEvent, openChanCentral, rememberTopic } from './chancentral';
 import { openServicesEditor, serviceItems, servicesLabel } from './services-ui';
-import { AskField, askFields, chanListError, chanListProgress, chanLists, dialog, editNetwork, listSid, loadScripts, openChanList, renderChanList, renderDcc } from './dialogs';
+import {
+  AskField, askFields, askJoin, chanListError, chanListProgress, chanLists, dialog, editNetwork, listSid, loadScripts, msSinceDialogClose, openChanList,
+  rememberChannel, renderChanList, renderDcc,
+} from './dialogs';
+import { COLOR_NAMES, HistoryCursor, formatCode, historyStep, inputIgnores, shouldComplete, withMention } from './logic';
 import {
   BufferState, LOCAL, MAX_LINES, STATUS, activeBuffer, dccs, ensureSession, getBuffer, isActive, newBuffer, send, sessions, st,
 } from './state';
 
+/** Líneas enviadas, de la más reciente a la más antigua (comunes a todas las ventanas). */
 const history: string[] = [];
-let historyPos = -1;
 
 /** Ventana flotante de un búfer (canal, privado, estado…), como las de mIRC. */
 interface Win {
@@ -31,6 +35,8 @@ interface Win {
   input: HTMLTextAreaElement;
   /** Nick marcado en la lista de usuarios. */
   selectedNick?: string;
+  /** Posición en el historial y borrador guardado de esta caja. */
+  hist: HistoryCursor;
 }
 const wins = new Map<string, Win>();
 const winId = (sid: string, buffer: string) => `${sid}\u0000${key(buffer)}`;
@@ -197,7 +203,7 @@ function ensureWin(sid: string, b: BufferState): Win {
   winput.spellcheck = true;
   form.append(mynick, winput);
   form.addEventListener('submit', (e) => e.preventDefault());
-  const w: Win = { sid, name: b.name, root, title, topic, log: wlog, nicks, typing, mynick, input: winput };
+  const w: Win = { sid, name: b.name, root, title, topic, log: wlog, nicks, typing, mynick, input: winput, hist: { pos: -1, draft: '' } };
   bar.append(
     title, topic,
     mk('min', '–', 'Minimizar', () => minimizeWin(w)),
@@ -277,6 +283,8 @@ function ensureWin(sid: string, b: BufferState): Win {
   wlog.addEventListener('dblclick', (e) => {
     const t = e.target as HTMLElement;
     if (b.type !== 'channel' || t.closest('.nick, a, .react')) return;
+    // El final de un doble clic en un diálogo que acaba de cerrarse (p. ej. la lista de canales) no cuenta.
+    if (msSinceDialogClose() < 500) return;
     window.getSelection()?.removeAllRanges();
     openChanCentral(sid, b.name);
   });
@@ -425,7 +433,7 @@ function renderNicks(w: Win | undefined = winOf(st.active.sid, st.active.buffer)
       tag.dataset.net = network.toLowerCase();
       row.append(el('span', 'pfx', ''), document.createTextNode(name), tag);
       row.title = `${name}, desde ${network}. Pulsa para mencionarle.`;
-      row.addEventListener('click', () => insertText(`${name}${(st.settings.nickSuffix || ':').trimEnd()} `));
+      row.addEventListener('click', () => mention(w, name));
       pane.append(row);
     }
   }
@@ -480,7 +488,7 @@ async function nickMenu(x: number, y: number, nick: string, sid = st.active.sid,
   const items: MenuItem[] = [
     ['Conversación privada', () => openQuery(sid, nick)],
     ['Información (whois)', here(`/whois ${nick}`)],
-    ['Mencionar', () => insertText(nick + (st.settings.nickSuffix || ': '))],
+    ['Mencionar', () => mention(winOf(sid, buffer), nick)],
     ['Copiar el nick', () => window.onda.invoke('clipboard:write', nick)],
     null,
   ];
@@ -613,7 +621,7 @@ function windowActions(sid: string, b: BufferState): MenuItem[] {
       ...(on ? ([
         ['Lista de canales…', here('/list')],
         ['Mensaje del día (MOTD)', here('/motd')],
-        ['Entrar en un canal…', ask('Entrar en un canal', [{ label: 'Canal', value: '#' }], ([c]) => runIn(sid, b.name, `/join ${c}`))],
+        ['Entrar en un canal…', () => askJoin(sid, b.name)],
       ] as MenuItem[]) : []),
       ...(on ? ([[servicesLabel(sid, 'server'), serviceItems(sid, 'server', {}, (c) => runIn(sid, b.name, c))]] as MenuItem[]) : []),
       ['Servidores…', () => openServers()],
@@ -805,12 +813,17 @@ function onUi(ev: UiEvent): void {
     case 'buffer:add':
       ensureWin(ev.sid, getBuffer(ev.sid, ev.buffer, ev.bufferType)!);
       renderTree();
+      if (ev.bufferType === 'channel') {
+        rememberChannel(ev.buffer);
+        if (listSid === ev.sid && dialog('dlg-list').open) renderChanList(); // marca ✓ el canal en la lista
+      }
       break;
     case 'buffer:remove':
       removeWin(ev.sid, ev.buffer);
       sessions.get(ev.sid)?.buffers.delete(key(ev.buffer));
       if (isActive(ev.sid, ev.buffer)) activate(ev.sid, STATUS);
       else renderTree();
+      if (listSid === ev.sid && dialog('dlg-list').open) renderChanList();
       break;
     case 'buffer:clear': {
       const b = getBuffer(ev.sid, ev.buffer);
@@ -951,10 +964,64 @@ function onUi(ev: UiEvent): void {
 
 // ----------------------------------------------------------------- entrada
 
-function insertText(text: string): void {
-  input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
-  input.focus();
-  autosize();
+/**
+ * Mencionar: pone «ana: » al principio de la caja de esa ventana sin borrar lo que hubiera escrito.
+ * Junto con el formato (Ctrl+B…), es lo único que escribe en la caja; ninguna acción mete comandos en ella.
+ */
+function mention(w: Win | undefined, nick: string): void {
+  if (!w) return;
+  w.input.value = withMention(w.input.value, nick, st.settings.nickSuffix || ':');
+  w.input.focus();
+  w.input.setSelectionRange(w.input.value.length, w.input.value.length);
+  if (w.input === input) autosize();
+}
+
+/** Inserta texto (códigos de formato) donde está el cursor de una caja. */
+function insertAtCaret(box: HTMLTextAreaElement, text: string): void {
+  box.setRangeText(text, box.selectionStart, box.selectionEnd, 'end');
+  box.focus();
+  if (box === input) autosize();
+}
+
+// Paleta de colores de Ctrl+K: se escribe el número (como en mIRC) o se pulsa un color. Esc la cierra.
+const palette = el('div', 'color-palette');
+palette.hidden = true;
+palette.setAttribute('role', 'group');
+palette.setAttribute('aria-label', 'Colores: escribe el número o pulsa uno');
+let paletteBox: HTMLTextAreaElement | null = null;
+let paletteDigits = 0;
+MIRC_COLORS.forEach((color, n) => {
+  const sw = el('button', 'swatch', String(n));
+  sw.type = 'button';
+  sw.tabIndex = -1;
+  sw.style.background = color;
+  sw.style.color = [0, 7, 8, 9, 11, 15].includes(n) ? '#000' : '#fff';
+  sw.title = `${n} · ${COLOR_NAMES[n]}`;
+  sw.setAttribute('aria-label', `${n}, ${COLOR_NAMES[n]}`);
+  sw.addEventListener('pointerdown', (e) => e.preventDefault()); // el foco se queda en la caja
+  sw.addEventListener('click', () => {
+    const box = paletteBox;
+    hidePalette();
+    if (box) insertAtCaret(box, String(n).padStart(2, '0'));
+  });
+  palette.append(sw);
+});
+palette.append(el('span', 'palette-hint', 'Escribe el número o pulsa un color · Esc'));
+document.body.append(palette);
+
+function showPalette(box: HTMLTextAreaElement): void {
+  paletteBox = box;
+  paletteDigits = 0;
+  palette.hidden = false;
+  const r = box.getBoundingClientRect();
+  const pw = palette.offsetWidth;
+  palette.style.left = Math.max(4, Math.min(r.left, window.innerWidth - pw - 4)) + 'px';
+  palette.style.top = Math.max(4, r.top - palette.offsetHeight - 6) + 'px';
+}
+
+function hidePalette(): void {
+  palette.hidden = true;
+  paletteBox = null;
 }
 
 function autosize(): void {
@@ -1004,36 +1071,63 @@ function tabComplete(): void {
   input.setSelectionRange(caret, caret);
 }
 
-/** Teclado de la línea de escritura de una ventana: enviar, historial, completado y aviso de escritura. */
+/**
+ * Teclado de la línea de escritura de una ventana: enviar, historial (que guarda el borrador), completado
+ * de nicks con Tab y formato de mIRC con Ctrl+B/U/I/O/R/K. Alt+lo que sea y los demás Ctrl+letra no se tocan.
+ */
 function attachInput(w: Win): void {
   const box = w.input;
   box.addEventListener('focus', () => {
     if (!isActive(w.sid, w.name)) activate(w.sid, w.name, false);
   });
+  box.addEventListener('blur', () => {
+    if (paletteBox === box) hidePalette();
+  });
   box.addEventListener('keydown', (e) => {
     if (e.key !== 'Tab') completion = null;
+    if (paletteBox === box && !['Shift', 'Control', 'Alt'].includes(e.key)) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        hidePalette();
+        return;
+      }
+      // Dos cifras (o algo que no sea una cifra) terminan de elegir el color.
+      if (/^\d$/.test(e.key) && !e.ctrlKey && !e.altKey) {
+        if (++paletteDigits >= 2) hidePalette();
+      } else hidePalette();
+    }
+    const code = formatCode(e);
+    if (code) {
+      e.preventDefault();
+      insertAtCaret(box, code);
+      if (code === '\x03') showPalette(box);
+      return;
+    }
+    const ctrlEnter = e.key === 'Enter' && e.ctrlKey && !e.altKey && !e.metaKey; // Ctrl+Intro también envía, como antes
+    if (inputIgnores(e) && !ctrlEnter) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       const text = box.value;
       if (!text.trim()) return;
       history.unshift(text);
       if (history.length > 200) history.pop();
-      historyPos = -1;
+      w.hist = { pos: -1, draft: '' };
       box.value = '';
       autosize();
       notifyTyping('done');
       send(text);
     } else if (e.key === 'Tab') {
+      // Sin trampa de foco: Mayús+Tab nunca se intercepta y Tab solo completa tras un trozo de palabra.
+      if (e.shiftKey || !shouldComplete(box.value.slice(0, box.selectionStart), !!completion)) return;
       e.preventDefault();
       tabComplete();
-    } else if (e.key === 'ArrowUp' && !box.value.includes('\n') && historyPos < history.length - 1) {
+    } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !box.value.includes('\n')) {
+      const text = historyStep(history, w.hist, box.value, e.key === 'ArrowUp' ? 1 : -1);
+      if (text === null) return;
       e.preventDefault();
-      box.value = history[++historyPos];
-      autosize();
-    } else if (e.key === 'ArrowDown' && historyPos >= 0 && !box.value.includes('\n')) {
-      e.preventDefault();
-      historyPos--;
-      box.value = historyPos >= 0 ? history[historyPos] : '';
+      box.value = text;
+      box.setSelectionRange(text.length, text.length);
       autosize();
     }
   });
@@ -1114,6 +1208,72 @@ function applyView(): void {
 }
 applyView();
 
+// ------------------------------------------- acciones con diálogo (nunca escriben en la caja)
+
+/** Conexión sobre la que actúan Entrar/Privado: la de la ventana activa o, desde la consola, la primera conectada. */
+function actionTarget(): { sid: string; buffer: string } {
+  if (st.active.sid !== LOCAL) return st.active;
+  const s = [...sessions.values()].find((x) => x.info.sid !== LOCAL && x.info.state === 'connected');
+  return s ? { sid: s.info.sid, buffer: STATUS } : st.active;
+}
+
+function joinDialog(): void {
+  const t = actionTarget();
+  if (sessions.get(t.sid)?.info.state !== 'connected') return send('/join'); // avisa de «No estás conectado»
+  void askJoin(t.sid, t.buffer);
+}
+
+function queryDialog(): void {
+  const t = actionTarget();
+  const s = sessions.get(t.sid);
+  const b = getBuffer(t.sid, t.buffer);
+  const me = key(s?.info.nick ?? '');
+  const nicks = [...new Set([
+    ...(b?.nicks ?? []).map((n) => n.nick),
+    ...[...(s?.buffers.values() ?? [])].filter((x) => x.type === 'query').map((x) => x.name),
+  ])].filter((n) => key(n) !== me);
+  void askFields('Conversación privada', [{ label: 'Nick', required: true, options: nicks }], { ok: 'Abrir' }).then((v) => {
+    const nick = v?.[0].split(/\s+/)[0];
+    if (nick) openQuery(t.sid, nick);
+  });
+}
+
+function nickDialog(): void {
+  const { sid, buffer } = st.active;
+  const current = sid === LOCAL ? st.settings.nick : sessions.get(sid)?.info.nick ?? st.settings.nick;
+  void askFields('Cambiar de nick', [{ label: 'Nick nuevo', value: current, required: true }], { ok: 'Cambiar' }).then((v) => {
+    const nick = v?.[0].split(/\s+/)[0];
+    if (nick && nick !== current) runIn(sid, buffer, `/nick ${nick}`);
+  });
+}
+
+function awayDialog(): void {
+  const { sid, buffer } = st.active;
+  void askFields('Ausente', [{ label: 'Mensaje de ausencia', value: st.settings.awayMessage || 'Ausente' }], {
+    ok: 'Marcarme ausente',
+    hint: 'Quien te escriba verá este mensaje. Para volver: Canal > Volver o /back.',
+  }).then((v) => v && runIn(sid, buffer, `/away ${v[0] || 'Ausente'}`));
+}
+
+function registerDialog(): void {
+  const { sid, buffer } = st.active;
+  void askFields('Registrar mi nick', [
+    { label: 'Contraseña', password: true, required: true },
+    { label: 'Correo electrónico (si la red lo pide)' },
+  ], { ok: 'Registrar', hint: `Registra tu nick actual como cuenta en ${sessions.get(sid)?.info.name ?? 'la red'}.` })
+    .then((v) => v && runIn(sid, buffer, `/register ${v[0]}${v[1] ? ' ' + v[1] : ''}`));
+}
+
+/** «Cambiar el tema…»: abre Modos y tema con el foco en el tema. */
+async function editTopic(): Promise<void> {
+  const b = activeBuffer();
+  if (b?.type !== 'channel') return send('/topic'); // explica que hay que estar en un canal
+  await openChanCentral(st.active.sid, b.name);
+  const t = $<HTMLInputElement>('cc-topic');
+  t.focus();
+  t.select();
+}
+
 function menuItems(name: string): MenuItem[] {
   const tick = (on: boolean, label: string) => (on ? '✓ ' : '\u2003 ') + label;
   const toggle = (k: 'tree' | 'nicks' | 'switchbar' | 'toolbar' | 'statusbar', label: string): MenuItem => [tick(view[k], label), () => {
@@ -1193,7 +1353,7 @@ function menuItems(name: string): MenuItem[] {
       ];
     case 'canal':
       return [
-        ['Entrar en un canal…', () => insertText('/join #')],
+        ['Entrar en un canal…', () => joinDialog()],
         ['Lista de canales…', click('btn-list')],
         null,
         ['Salir de este canal', () => send('/part')],
@@ -1202,14 +1362,14 @@ function menuItems(name: string): MenuItem[] {
           if (b?.type === 'channel') openChanCentral(st.active.sid, b.name);
           else send('/channel');
         }],
-        ['Cambiar el tema…', () => insertText('/topic ')],
+        ['Cambiar el tema…', () => editTopic()],
         ['Ver quién hay (/names)', () => send('/names')],
         null,
-        ['Conversación privada…', () => insertText('/query ')],
-        ['Ausente…', () => insertText('/away ')],
+        ['Conversación privada…', () => queryDialog()],
+        ['Ausente…', () => awayDialog()],
         ['Volver (quitar ausencia)', () => send('/back')],
-        ['Cambiar de nick…', () => insertText('/nick ')],
-        ['Registrar mi nick…', () => insertText('/register ')],
+        ['Cambiar de nick…', () => nickDialog()],
+        ['Registrar mi nick…', () => registerDialog()],
       ];
     case 'ventana': {
       const maxed = desktop.classList.contains('maxed');
@@ -1327,8 +1487,8 @@ window.setInterval(renderStatus, 20000);
 
 // ----------------------------------------------------- botones nuevos y teclas de función
 $('btn-disconnect').addEventListener('click', () => send('/disconnect'));
-$('btn-join').addEventListener('click', () => insertText('/join #'));
-$('btn-query').addEventListener('click', () => insertText('/query '));
+$('btn-join').addEventListener('click', () => joinDialog());
+$('btn-query').addEventListener('click', () => queryDialog());
 $('btn-away').addEventListener('click', () => send('/away'));
 document.addEventListener('keydown', (e) => {
   if (!/^F([1-9]|1[0-2])$/.test(e.key) || e.ctrlKey || e.altKey || e.metaKey) return;
