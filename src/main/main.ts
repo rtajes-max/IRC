@@ -68,6 +68,9 @@ app.whenReady().then(() => {
     return core.connect(cfg);
   });
   h('network:remove', (name: string) => core.removeNetwork(name));
+  h('notify:add', (nick: string, note?: string) => core.addNotify(String(nick), String(note ?? '')));
+  h('notify:remove', (nick: string) => core.removeNotify(String(nick)));
+  h('notify:note', (nick: string, note: string) => core.setNotifyNote(String(nick), String(note ?? '')));
   h('settings:update', (patch: Partial<Settings>) => core.updateSettings(patch));
   h('scripts:list', () => core.listScripts());
   h('scripts:save', (name: string, source: string) => core.saveScript(String(name), String(source)));

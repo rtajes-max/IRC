@@ -196,6 +196,26 @@
     <menu><button type="button" class="close">Cerrar</button></menu>
   </dialog>
 
+  <dialog id="dlg-notify" aria-labelledby="notify-title" class="wide">
+    <h2 id="notify-title">Lista de avisos</h2>
+    <p class="hint">Te avisa cuando estas personas entran o salen de la red, en todas las redes a las que estés conectado.</p>
+    <form id="notify-form" class="notify-add">
+      <input id="notify-nick" placeholder="Nick" aria-label="Nick que vigilar" autocomplete="off" spellcheck="false">
+      <input id="notify-note" placeholder="Nota (opcional): quién es, de qué lo conoces…" aria-label="Nota" autocomplete="off">
+      <button class="primary">Añadir</button>
+    </form>
+    <div id="notify-head" class="notify-row notify-head" aria-hidden="true"><span></span><span>Nick</span><span>Estado</span><span>Nota</span></div>
+    <div id="notify-list" role="listbox" aria-label="Nicks vigilados"></div>
+    <p id="notify-method" class="hint" role="status"></p>
+    <menu>
+      <button type="button" id="notify-query" disabled>Conversación privada</button>
+      <button type="button" id="notify-whois" disabled>Información</button>
+      <button type="button" id="notify-edit" disabled>Cambiar la nota…</button>
+      <button type="button" id="notify-remove" disabled>Quitar</button>
+      <button type="button" class="close">Cerrar</button>
+    </menu>
+  </dialog>
+
   <dialog id="dlg-chan" aria-labelledby="cc-title" class="wide">
     <form id="cc-form" method="dialog">
       <h2 id="cc-title">Modos y tema</h2>
@@ -227,30 +247,58 @@
     </form>
   </dialog>
 
-  <dialog id="dlg-services" aria-labelledby="svc-title" class="wide">
+  <dialog id="dlg-services" aria-labelledby="svc-title" class="wide svc-dialog">
     <form id="svc-form" method="dialog">
       <h2 id="svc-title">Servicios de la red</h2>
-      <p id="svc-detected" class="hint"></p>
-      <label class="svc-preset-label">Tipo de servicios <select id="svc-preset"></select></label>
-      <fieldset class="svc-bots">
-        <legend>Nombre de cada bot en esta red (vacío si no lo tiene)</legend>
-        <div class="svc-bots-grid">
-          <label>Nicks<input id="svc-bot-nick" autocomplete="off" spellcheck="false"></label>
-          <label>Canales<input id="svc-bot-chan" autocomplete="off" spellcheck="false"></label>
-          <label>Registro de canales<input id="svc-bot-reg" autocomplete="off" spellcheck="false"></label>
-          <label>Mensajes (memos)<input id="svc-bot-memo" autocomplete="off" spellcheck="false"></label>
-          <label>Operadores<input id="svc-bot-oper" autocomplete="off" spellcheck="false"></label>
-          <label>Máscaras (vhost)<input id="svc-bot-host" autocomplete="off" spellcheck="false"></label>
-        </div>
-      </fieldset>
-      <div class="svc-menus">
-        <label>Menú de un usuario del canal<textarea id="svc-user" spellcheck="false"></textarea></label>
-        <label>Menú del canal<textarea id="svc-channel" spellcheck="false"></textarea></label>
-        <label>Menú de la ventana del servidor<textarea id="svc-server" spellcheck="false"></textarea></label>
+      <div class="svc-top">
+        <label class="svc-preset-label">Tipo de servicios <select id="svc-preset"></select></label>
+        <p id="svc-detected" class="hint" role="status"></p>
       </div>
-      <p class="hint">Como los popups de mIRC: una línea <code>Etiqueta:comando</code>, <code>-</code> para separar y puntos al principio para submenús.
-        En los comandos: <code>$chanbot</code> <code>$nickbot</code> <code>$regbot</code> <code>$memobot</code> <code>$operbot</code> <code>$hostbot</code> (los bots de arriba),
-        <code>$chan</code>, <code>$nick</code>, <code>$me</code> y <code>$?="Pregunta"</code> para preguntar antes de enviar. Varios comandos, separados con <code> | </code>.</p>
+      <details class="svc-bots" id="svc-bots-box">
+        <summary>Bots de esta red <span id="svc-bots-sum" class="hint"></span></summary>
+        <div class="svc-bots-grid">
+          <label>Nicks <input id="svc-bot-nick" autocomplete="off" spellcheck="false"></label>
+          <label>Canales <input id="svc-bot-chan" autocomplete="off" spellcheck="false"></label>
+          <label>Registro de canales <input id="svc-bot-reg" autocomplete="off" spellcheck="false"></label>
+          <label>Mensajes (memos) <input id="svc-bot-memo" autocomplete="off" spellcheck="false"></label>
+          <label>Operadores <input id="svc-bot-oper" autocomplete="off" spellcheck="false"></label>
+          <label>Máscaras (vhost) <input id="svc-bot-host" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <p class="hint">Déjalo vacío si la red no tiene ese bot: sus entradas no saldrán en los menús.</p>
+      </details>
+      <div class="svc-tabs-row">
+        <div id="svc-tabs" role="tablist" aria-label="Menú que editar">
+          <button type="button" role="tab" id="svc-tab-user" data-menu="user" aria-controls="svc-panel">Usuario</button>
+          <button type="button" role="tab" id="svc-tab-channel" data-menu="channel" aria-controls="svc-panel">Canal</button>
+          <button type="button" role="tab" id="svc-tab-server" data-menu="server" aria-controls="svc-panel">Mi cuenta</button>
+        </div>
+        <label class="check svc-textmode"><input type="checkbox" id="svc-textmode"> Editar como texto (mIRC)</label>
+      </div>
+      <div id="svc-panel" role="tabpanel">
+        <div id="svc-visual" class="svc-visual">
+          <div id="svc-list" role="listbox" aria-describedby="svc-where"></div>
+          <div class="svc-tools" role="group" aria-label="Cambiar la entrada elegida">
+            <button type="button" id="svc-add">Añadir…</button>
+            <button type="button" id="svc-addsub">Submenú…</button>
+            <button type="button" id="svc-addsep">Separador</button>
+            <hr>
+            <button type="button" id="svc-edit" title="Intro o F2">Editar…</button>
+            <button type="button" id="svc-up" title="Alt+↑">Subir</button>
+            <button type="button" id="svc-down" title="Alt+↓">Bajar</button>
+            <button type="button" id="svc-in" title="Alt+→">Meter en el submenú</button>
+            <button type="button" id="svc-out" title="Alt+←">Sacar del submenú</button>
+            <button type="button" id="svc-del" class="danger" title="Supr">Quitar</button>
+          </div>
+        </div>
+        <p id="svc-where" class="svc-where hint" aria-live="polite"></p>
+        <div id="svc-text" class="svc-text" hidden>
+          <textarea id="svc-textarea" spellcheck="false" aria-label="Menú en sintaxis de popups de mIRC"></textarea>
+          <details class="svc-syntax"><summary>Sintaxis</summary>
+            <p>Una línea por entrada: <code>Etiqueta:comando</code>. Una línea con solo <code>-</code> es un separador. Una etiqueta sin comando abre un submenú; lo que va dentro lleva un punto más al principio (<code>.Ver:…</code>).</p>
+            <p>En los comandos: <code>$chanbot</code>, <code>$nickbot</code>, <code>$regbot</code>, <code>$memobot</code>, <code>$operbot</code> y <code>$hostbot</code> son los bots de la red; <code>$chan</code> el canal, <code>$nick</code> el usuario y <code>$me</code> tu nick. <code>$?="Pregunta"</code> pregunta antes de enviar. Varios comandos se separan con <code>|</code>.</p>
+          </details>
+        </div>
+      </div>
       <menu><button type="button" id="svc-reset">Volver a lo detectado</button><span class="spacer"></span><button type="button" value="cancel" class="close">Cancelar</button><button type="submit" value="ok" class="primary">Guardar</button></menu>
     </form>
   </dialog>

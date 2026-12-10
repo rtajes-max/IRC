@@ -13,7 +13,7 @@ import { Logger } from './logs';
 import { describeNumeric } from './numerics';
 import { ServiceProfile, detectServices, isServiceBot, maskServiceSecret, presetById, serviceKey } from './services';
 import { helpLines } from './help';
-import { banMask, isMask, kickLines, modeLines, modesPerLine, parseModeChanges, parsePrefix, targetsPerCommand } from './chanops';
+import { banMask, describeModes, isMask, kickLines, modeLines, modesPerLine, parseModeChanges, parsePrefix, targetsPerCommand } from './chanops';
 import { NETWORK_CATALOG } from './network-catalog';
 import { DialogView, MenuEntry, MslContext, MslEngine, MslHost, newContext, wildMatch } from './msl/engine';
 import {
@@ -58,6 +58,11 @@ interface Session {
   bans: Map<string, Set<string>>;
   /** Nicks cuyo usuario@máquina se ha pedido con USERHOST (su respuesta no se escribe). */
   pendingUserhost: Set<string>;
+  /** Lista de avisos: nicks en línea en esta red (en minúsculas → desde cuándo) y si ya se ha comprobado. */
+  presence: Map<string, number>;
+  presenceChecked: boolean;
+  /** Sin MONITOR, se pregunta con ISON: los nicks de cada ISON enviado, en orden, hasta su respuesta (303). */
+  isonAsked: string[][];
 }
 
 /** Números de las listas de modos: entrada y fin de lista. */
@@ -97,6 +102,7 @@ const DEFAULT_SETTINGS: Settings = {
   sendTyping: true,
   ignore: [],
   notify: [],
+  notifyNotes: {},
   awayMessage: 'Ahora no estoy',
   awayAutoReply: true,
   awayNickSuffix: '',
@@ -163,6 +169,10 @@ export class AppCore extends EventEmitter implements MslHost {
     this.logger = new Logger(path.join(opts.dataDir, 'logs'));
     this.engine = new MslEngine(this);
     this.loadConfig();
+    // Lista de avisos en servidores sin MONITOR: se pregunta con ISON cada minuto, como mIRC.
+    setInterval(() => {
+      for (const s of this.sessions.values()) this.pollIson(s);
+    }, 60000).unref();
     this.logger.enabled = this.settings.logging;
     this.engine.onVarsChanged = () => {
       if (this.varsTimer) return;
@@ -297,7 +307,100 @@ export class AppCore extends EventEmitter implements MslHost {
       umodes: s.client.userModes,
       prefix: s.client.isupport.PREFIX,
       chanmodes: s.client.isupport.CHANMODES,
+      presence: {
+        online: Object.fromEntries(s.presence),
+        checked: s.presenceChecked,
+        method: s.client.isupport.MONITOR !== undefined ? 'monitor' : 'ison',
+      },
     };
+  }
+
+  // --------------------------------------------------------- lista de avisos (notify)
+
+  /**
+   * Cambia el estado de un nick de la lista de avisos en una red. Avisa en la ventana activa solo si cambia
+   * (y, la primera vez, solo si está en línea, como mIRC).
+   */
+  private setPresence(s: Session, nick: string, online: boolean, announce = true): boolean {
+    const k = ircLower(nick);
+    if (online === s.presence.has(k)) return false;
+    if (online) s.presence.set(k, Date.now());
+    else s.presence.delete(k);
+    if (announce) {
+      const where = this.active.sid === s.sid && s.buffers.has(ircLower(this.active.buffer)) ? this.active.buffer : STATUS;
+      const name = s.cfg.name || s.cfg.host;
+      this.line(s.sid, where, 'info', online ? `${nick} está en línea en ${name}` : `${nick} se ha desconectado de ${name}`, { highlight: online });
+      this.engine.fire(online ? 'NOTIFY' : 'UNOTIFY', { cid: s.sid, nick });
+    }
+    return true;
+  }
+
+  /** Pregunta con ISON por la lista de avisos (servidores sin MONITOR). Líneas de hasta ~400 caracteres. */
+  private pollIson(s: Session): void {
+    const c = s.client;
+    if (s.state !== 'connected' || c.isupport.MONITOR !== undefined || !this.settings.notify.length || s.isonAsked.length > 4) return;
+    let chunk: string[] = [];
+    const flush = () => {
+      if (!chunk.length) return;
+      s.isonAsked.push(chunk);
+      c.send(`ISON ${chunk.join(' ')}`);
+      chunk = [];
+    };
+    for (const n of this.settings.notify) {
+      if (chunk.join(' ').length + n.length > 400) flush();
+      chunk.push(n);
+    }
+    flush();
+  }
+
+  /** Respuesta a un ISON propio: quién de los preguntados está en línea. */
+  private onIson(s: Session, reply: string): void {
+    const asked = s.isonAsked.shift() ?? [];
+    const on = new Set(reply.split(/\s+/).filter(Boolean).map(ircLower));
+    const first = !s.presenceChecked;
+    let changed = first;
+    for (const n of asked) {
+      // La primera comprobación solo anuncia a quien está en línea.
+      if (this.setPresence(s, n, on.has(ircLower(n)), !first || on.has(ircLower(n)))) changed = true;
+    }
+    s.presenceChecked = true;
+    if (changed) this.ui({ type: 'session', ...this.sessionInfo(s) });
+  }
+
+  /** Añade un nick a la lista de avisos (con una nota opcional) y lo vigila en todas las redes conectadas. */
+  addNotify(nick: string, note = ''): void {
+    nick = nick.trim();
+    if (!nick || /[\s,]/.test(nick)) return;
+    const has = this.settings.notify.some((n) => ircLower(n) === ircLower(nick));
+    const notes = { ...(this.settings.notifyNotes ?? {}) };
+    if (note.trim()) notes[ircLower(nick)] = note.trim();
+    this.updateSettings({ notify: has ? this.settings.notify : [...this.settings.notify, nick], notifyNotes: notes });
+    if (has) return;
+    for (const s of this.sessions.values()) {
+      if (s.state !== 'connected') continue;
+      if (s.client.isupport.MONITOR !== undefined) s.client.send(`MONITOR + ${nick}`);
+      else this.pollIson(s);
+    }
+  }
+
+  /** Quita un nick de la lista de avisos y deja de vigilarlo. */
+  removeNotify(nick: string): void {
+    const k = ircLower(nick);
+    const notes = { ...(this.settings.notifyNotes ?? {}) };
+    delete notes[k];
+    this.updateSettings({ notify: this.settings.notify.filter((n) => ircLower(n) !== k), notifyNotes: notes });
+    for (const s of this.sessions.values()) {
+      if (s.state === 'connected' && s.client.isupport.MONITOR !== undefined) s.client.send(`MONITOR - ${nick}`);
+      if (s.presence.delete(k)) this.ui({ type: 'session', ...this.sessionInfo(s) });
+    }
+  }
+
+  /** Cambia la nota de un nick de la lista de avisos. */
+  setNotifyNote(nick: string, note: string): void {
+    const notes = { ...(this.settings.notifyNotes ?? {}) };
+    if (note.trim()) notes[ircLower(nick)] = note.trim();
+    else delete notes[ircLower(nick)];
+    this.updateSettings({ notifyNotes: notes });
   }
 
   /** Bots y menús de servicios de una conexión: los personalizados para la red o los del perfil detectado. */
@@ -436,6 +539,7 @@ export class AppCore extends EventEmitter implements MslHost {
       sid, cfg, client: this.makeClient(cfg), buffers: new Map(), state: 'connecting', reconnects: 0, reconnectTimer: null,
       flood: new Map(), tempIgnore: new Map(), spoke: new Map(), hosts: new Map(), modeLists: new Map(), modeQuery: new Set(), createdQuery: new Set(),
       lastBan: new Map(), bans: new Map(), pendingUserhost: new Set(),
+      presence: new Map(), presenceChecked: false, isonAsked: [],
     };
     this.sessions.set(sid, s);
     this.ui({ type: 'session', ...this.sessionInfo(s) });
@@ -540,6 +644,9 @@ export class AppCore extends EventEmitter implements MslHost {
     c.on('close', ({ wasConnected, byUser }: { wasConnected: boolean; byUser: boolean }) => {
       if (!this.sessions.has(sid)) return;
       s.state = 'disconnected';
+      s.presence.clear();
+      s.presenceChecked = false;
+      s.isonAsked = [];
       this.ui({ type: 'session', ...this.sessionInfo(s) });
       for (const b of s.buffers.values()) {
         this.note(sid, b.name, 'Desconectado');
@@ -634,16 +741,30 @@ export class AppCore extends EventEmitter implements MslHost {
       }
       // Avisos de amigos (MONITOR): 730 en línea, 731 desconectado.
       if (msg.command === '730' || msg.command === '731') {
-        const where = this.active.sid === sid ? this.active.buffer : STATUS;
+        const first = !s.presenceChecked;
         for (const entry of (msg.params[1] ?? '').split(',')) {
           const nick = entry.split('!')[0];
-          if (nick) this.line(sid, s.buffers.has(ircLower(where)) ? where : STATUS, 'info', msg.command === '730' ? `${nick} está en línea` : `${nick} se ha desconectado`, { highlight: msg.command === '730' });
+          // Tras el MONITOR + inicial, el servidor dice quién está y quién no: solo se anuncia a quien está.
+          if (nick) this.setPresence(s, nick, msg.command === '730', msg.command === '730' || !first);
         }
+        s.presenceChecked = true;
+        this.ui({ type: 'session', ...this.sessionInfo(s) });
+        return;
+      }
+      if (msg.command === '734') {
+        this.error(sid, STATUS, `La lista de avisos supera el máximo de este servidor (${msg.params[1] ?? '?'}): no se vigila a ${msg.params[2] ?? 'todos'}`);
+        return;
+      }
+      if (msg.command === '732' || msg.command === '733') return;
+      // Respuesta a un ISON de la lista de avisos: no se escribe.
+      if (msg.command === '303' && s.isonAsked.length) {
+        this.onIson(s, msg.params[1] ?? '');
         return;
       }
       if (msg.command === '004' || msg.command === '005') this.ui({ type: 'session', ...this.sessionInfo(s) });
-      if ((msg.command === '376' || msg.command === '422') && this.settings.notify.length && c.isupport.MONITOR !== undefined) {
-        c.send(`MONITOR + ${this.settings.notify.join(',')}`);
+      if ((msg.command === '376' || msg.command === '422') && this.settings.notify.length) {
+        if (c.isupport.MONITOR !== undefined) c.send(`MONITOR + ${this.settings.notify.join(',')}`);
+        else this.pollIson(s);
       }
       const r = this.engine.fire('RAW', base({ numeric: msg.command, rawmsg: msg.raw, text: msg.params.join(' ') }), true);
       const view = r.haltdef ? null : describeNumeric(msg);
@@ -806,7 +927,12 @@ export class AppCore extends EventEmitter implements MslHost {
     });
 
     c.on('mode', (e: { nick: string; target: string; modes: string; args: string[] }) => {
-      const text = `${e.nick} establece modo ${e.modes} ${e.args.join(' ')}`.trim();
+      const raw = `${e.modes} ${e.args.join(' ')}`.trim();
+      const text = c.isChannel(e.target)
+        ? describeModes(e.nick, e.modes, e.args, { isMe: (n) => c.isMe(n), groups: c.chanModeGroups(), prefixModes: parsePrefix(c.isupport.PREFIX).modes })
+        : c.isMe(e.target)
+          ? `Tus modos de usuario: ${raw}${c.isMe(e.nick) ? '' : ` (los cambia ${e.nick})`}`
+          : `${e.nick} cambia los modos de ${e.target}: ${raw}`;
       if (c.isChannel(e.target) && s.buffers.has(ircLower(e.target))) {
         this.trackBans(s, e.target, e.nick, e.modes, e.args);
         this.ui({ type: 'chanmodes', sid, channel: e.target, modes: Object.fromEntries(c.channel(e.target)?.modes ?? []) });
@@ -1264,17 +1390,15 @@ export class AppCore extends EventEmitter implements MslHost {
         const remove = toks.includes('-r');
         const nick = toks.filter((t) => !t.startsWith('-'))[0];
         if (!nick) {
-          this.note(sid, where, this.settings.notify.length ? `Lista de avisos: ${this.settings.notify.join(', ')}` : 'Lista de avisos vacía. Uso: /notify nick  ·  /notify -r nick');
+          const state = (n: string) => (s && s.state === 'connected' ? (s.presence.has(ircLower(n)) ? ' (en línea)' : s.presenceChecked ? ' (desconectado)' : '') : '');
+          this.note(sid, where, this.settings.notify.length
+            ? `Lista de avisos: ${this.settings.notify.map((n) => n + state(n)).join(', ')}  ·  Herramientas › Lista de avisos para gestionarla`
+            : 'Lista de avisos vacía. Uso: /notify nick [nota]  ·  /notify -r nick  ·  o Herramientas › Lista de avisos');
           return true;
         }
-        const has = this.settings.notify.some((n) => ircLower(n) === ircLower(nick));
-        if (remove) this.updateSettings({ notify: this.settings.notify.filter((n) => ircLower(n) !== ircLower(nick)) });
-        else if (!has) this.updateSettings({ notify: [...this.settings.notify, nick] });
+        if (remove) this.removeNotify(nick);
+        else this.addNotify(nick, toks.slice(toks.indexOf(nick) + 1).join(' '));
         this.note(sid, where, remove ? `${nick} eliminado de la lista de avisos` : `Se te avisará cuando ${nick} entre o salga de la red`);
-        if (online()) {
-          if (s!.client.isupport.MONITOR !== undefined) s!.client.send(`MONITOR ${remove ? '-' : '+'} ${nick}`);
-          else if (!remove) this.note(sid, where, 'Este servidor no admite avisos de presencia (MONITOR).');
-        }
         return true;
       }
       case 'list':

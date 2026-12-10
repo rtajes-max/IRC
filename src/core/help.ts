@@ -51,7 +51,7 @@ export const COMMAND_HELP: CommandGroup[] = [
       { syntax: '/notice nick texto', text: 'Manda un aviso.' },
       { syntax: '/whois nick', text: 'Información sobre alguien.', short: ['w'] },
       { syntax: '/ignore nick', text: 'Deja de mostrar lo que escribe alguien (/unignore nick para dejar de ignorarle).', short: ['i'] },
-      { syntax: '/notify nick', text: 'Te avisa cuando alguien entra o sale de la red.' },
+      { syntax: '/notify [-r] nick [nota]', text: 'Te avisa cuando alguien entra o sale de la red (-r lo quita). Gestiona la lista en Herramientas › Lista de avisos.' },
       { syntax: '/ctcp nick ping|version|time', text: 'Comprueba la conexión, el programa o la hora de alguien.' },
       { syntax: '/dcc send [-p] nick archivo · /dcc chat nick', text: 'Envía un archivo (-p: pasivo) o abre un chat directo. Revela tu IP a la otra persona.' },
     ],

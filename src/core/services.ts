@@ -350,3 +350,97 @@ export function maskServiceSecret(text: string): string {
   const m = /^(\s*(?:IDENTIFY|ID|LOGIN|AUTH|REGISTER|GHOST|RECOVER|RELEASE|REGAIN|DROP)\b)(\s+\S.*)?$/i.exec(text);
   return m ? m[1] + (m[2] ? ' ••••••' : '') : text;
 }
+
+// ------------------------------------------------- edición de menús línea a línea (editor visual)
+
+/** Una línea de un menú de servicios: entrada con comando, submenú (sin comando) o separador, con su nivel. */
+export interface PopupLine {
+  depth: number;
+  kind: 'item' | 'sub' | 'sep';
+  label: string;
+  command: string;
+}
+
+/** Lee el texto de un menú (sintaxis de popups de mIRC) como lista de líneas; ignora vacías y comentarios. */
+export function popupLines(text: string): PopupLine[] {
+  const out: PopupLine[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    if (!raw.trim() || raw.trim().startsWith(';')) continue;
+    const depth = /^\.*/.exec(raw)![0].length;
+    // Un nivel no puede saltar más de uno por encima del anterior (como hace el lector del menú).
+    const d = Math.min(depth, out.length ? out[out.length - 1]!.depth + (out[out.length - 1]!.kind === 'sub' ? 1 : 0) : 0);
+    const line = raw.slice(depth).trim();
+    if (line === '-') out.push({ depth: d, kind: 'sep', label: '', command: '' });
+    else {
+      const i = line.indexOf(':');
+      if (i === -1) out.push({ depth: d, kind: 'sub', label: line, command: '' });
+      else out.push({ depth: d, kind: 'item', label: line.slice(0, i).trim(), command: line.slice(i + 1).trim() });
+    }
+  }
+  return out;
+}
+
+/** Escribe las líneas de vuelta en la sintaxis de popups. */
+export function popupText(lines: PopupLine[]): string {
+  return lines
+    .map((l) => '.'.repeat(l.depth) + (l.kind === 'sep' ? '-' : l.kind === 'sub' ? l.label : `${l.label}:${l.command}`))
+    .join('\n');
+}
+
+/** Fin (exclusivo) del bloque de la línea i: ella y, si es un submenú, todo lo que cuelga de él. */
+export function popupBlockEnd(lines: PopupLine[], i: number): number {
+  let j = i + 1;
+  while (j < lines.length && lines[j]!.depth > lines[i]!.depth) j++;
+  return j;
+}
+
+/** Hermano anterior de la línea i dentro del mismo submenú (índice de su inicio) o -1. */
+function prevSibling(lines: PopupLine[], i: number): number {
+  const d = lines[i]!.depth;
+  for (let j = i - 1; j >= 0; j--) {
+    if (lines[j]!.depth < d) return -1;
+    if (lines[j]!.depth === d) return j;
+  }
+  return -1;
+}
+
+/**
+ * Mueve la línea i (con su submenú, si lo es) una posición arriba o abajo dentro de su submenú. Devuelve las
+ * líneas nuevas y dónde ha quedado, o null si no se puede mover.
+ */
+export function popupMove(lines: PopupLine[], i: number, dir: -1 | 1): { lines: PopupLine[]; index: number } | null {
+  if (dir < 0) {
+    const p = prevSibling(lines, i);
+    if (p < 0) return null;
+    const end = popupBlockEnd(lines, i);
+    const out = [...lines.slice(0, p), ...lines.slice(i, end), ...lines.slice(p, i), ...lines.slice(end)];
+    return { lines: out, index: p };
+  }
+  const end = popupBlockEnd(lines, i);
+  if (end >= lines.length || lines[end]!.depth !== lines[i]!.depth) return null;
+  const nextEnd = popupBlockEnd(lines, end);
+  const out = [...lines.slice(0, i), ...lines.slice(end, nextEnd), ...lines.slice(i, end), ...lines.slice(nextEnd)];
+  return { lines: out, index: i + (nextEnd - end) };
+}
+
+/**
+ * Mete la línea i en el submenú que tiene justo encima (al final de él) o la saca al nivel de su submenú padre
+ * (justo después de él). Null si no se puede.
+ */
+export function popupIndent(lines: PopupLine[], i: number, dir: -1 | 1): { lines: PopupLine[]; index: number } | null {
+  const end = popupBlockEnd(lines, i);
+  const block = lines.slice(i, end);
+  const shift = (b: PopupLine[], by: number) => b.map((l) => ({ ...l, depth: l.depth + by }));
+  if (dir > 0) {
+    const p = prevSibling(lines, i);
+    if (p < 0 || lines[p]!.kind !== 'sub') return null;
+    // El bloque ya va justo después del submenú anterior (y de sus hijos): basta con bajarlo un nivel.
+    return { lines: [...lines.slice(0, i), ...shift(block, 1), ...lines.slice(end)], index: i };
+  }
+  if (lines[i]!.depth === 0) return null;
+  let parent = i - 1;
+  while (parent >= 0 && lines[parent]!.depth >= lines[i]!.depth) parent--;
+  const rest = [...lines.slice(0, i), ...lines.slice(end)];
+  const at = popupBlockEnd(rest, parent);
+  return { lines: [...rest.slice(0, at), ...shift(block, -1), ...rest.slice(at)], index: at };
+}

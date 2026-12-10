@@ -13,7 +13,7 @@ import { openServicesEditor, profileFor, serviceBot, serviceCommand, serviceItem
 import { NickTarget, canModerate, nickMenuItems, nickMenuLabel, prefixName } from './nickmenu';
 import {
   AskField, askFields, askJoin, chanListError, chanListProgress, chanLists, confirmAsk, dialog, editNetwork, listSid, loadScripts, msSinceDialogClose,
-  openAbout, openAway, openChanList, openCommands, openDcc, openFkeys, openIgnore, openLogs, openScripts, openSettings, openSteps, rememberChannel, renderChanList, renderDcc,
+  openAbout, openAway, openChanList, openCommands, openDcc, openFkeys, openIgnore, openNotify, renderNotify, openLogs, openScripts, openSettings, openSteps, rememberChannel, renderChanList, renderDcc,
 } from './dialogs';
 import { COLOR_NAMES, HistoryCursor, formatCode, historyStep, inputIgnores, shouldComplete, withMention } from './logic';
 import { fold } from './menu-model';
@@ -61,9 +61,13 @@ let input: HTMLTextAreaElement = el('textarea');
 let zTop = 10;
 
 
+/** Redes plegadas en el árbol (por sid). */
+const treeCollapsed = new Set<string>();
+
 function activate(sid: string, buffer: string, focus = true): void {
   const b = getBuffer(sid, buffer);
   if (!b) return;
+  if (b.type !== 'status') treeCollapsed.delete(sid); // ir a una ventana de una red plegada la despliega
   const w = ensureWin(sid, b);
   const changed = !isActive(sid, b.name);
   st.active = { sid, buffer: b.name };
@@ -432,47 +436,151 @@ const focusedTab = (box: HTMLElement) => (box.contains(document.activeElement) ?
 /** Pestaña de `box` con ese id (los ids llevan un carácter nulo: no sirven en un selector). */
 const tabById = (box: HTMLElement, id: string | undefined) => [...box.querySelectorAll<HTMLElement>('[data-win]')].find((x) => x.dataset.win === id);
 
+/**
+ * Árbol de redes (role=tree): una fila de red (nivel 1, plegable) con sus ventanas debajo (nivel 2).
+ * Una sola parada de Tab (la ventana activa). ↑/↓ recorren las filas visibles y cambian de ventana, como en la
+ * barra de ventanas; ← pliega la red o sube a ella; → la despliega o baja a su primera ventana; Inicio/Fin;
+ * * despliega todas; una letra salta a la siguiente ventana que empieza por ella; Supr cierra; Intro va a la caja.
+ */
 function renderTree(): void {
   const tree = $('tree');
   const had = focusedTab(tree);
   tree.replaceChildren();
+  tree.setAttribute('role', 'tree');
   for (const s of sessions.values()) {
+    const sid = s.info.sid;
+    const collapsed = treeCollapsed.has(sid);
     const net = el('div', 'net');
+    net.setAttribute('role', 'none');
+    const group = el('div', 'net-group');
+    group.setAttribute('role', 'group');
+    group.hidden = collapsed;
     const list = [...s.buffers.values()].sort((a, b) => TYPE_ORDER.indexOf(a.type) - TYPE_ORDER.indexOf(b.type) || a.name.localeCompare(b.name));
+    const hasChildren = list.some((b) => b.type !== 'status');
     for (const b of list) {
-      const row = el('button', 'item' + (b.type === 'status' ? ' net-row' : ''));
+      const isNet = b.type === 'status';
+      const row = el('button', 'item' + (isNet ? ' net-row' : ''));
       row.type = 'button';
-      row.dataset.win = winId(s.info.sid, b.name);
-      if (isActive(s.info.sid, b.name)) row.classList.add('active');
+      row.dataset.win = winId(sid, b.name);
+      row.setAttribute('role', 'treeitem');
+      row.setAttribute('aria-level', isNet ? '1' : '2');
+      const on = isActive(sid, b.name);
+      row.setAttribute('aria-selected', String(on));
+      row.tabIndex = on ? 0 : -1;
+      if (on) row.classList.add('active');
       if (b.unread) row.classList.add('unread');
-      if (b.type === 'status') row.append(el('span', 'dot ' + s.info.state));
-      row.append(el('span', 'label', b.type === 'status' ? s.info.name : b.name));
-      if (b.unread) {
-        const badge = el('span', 'badge' + (b.highlight ? ' hl' : ''), String(Math.min(b.unread, 999)));
+      if (isNet) {
+        if (hasChildren) row.setAttribute('aria-expanded', String(!collapsed));
+        const caret = el('span', 'caret', hasChildren ? (collapsed ? '▸' : '▾') : '');
+        caret.setAttribute('aria-hidden', 'true');
+        caret.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleNet(sid, !treeCollapsed.has(sid), row);
+        });
+        row.append(caret, el('span', 'dot ' + s.info.state));
+      }
+      row.append(el('span', 'label', isNet ? s.info.name : b.name));
+      // Plegada, la fila de la red suma lo no leído de sus ventanas.
+      const hidden = isNet && collapsed ? list.filter((x) => x.type !== 'status') : [];
+      const unread = b.unread + hidden.reduce((n, x) => n + x.unread, 0);
+      const hl = b.highlight || hidden.some((x) => x.highlight);
+      if (unread) {
+        const badge = el('span', 'badge' + (hl ? ' hl' : ''), String(Math.min(unread, 999)));
         badge.setAttribute('aria-hidden', 'true');
         row.append(badge);
       }
-      const x = closeX(s.info.sid, b);
+      const x = closeX(sid, b);
       if (x) row.append(x);
-      row.setAttribute('aria-label', tabName(s.info.sid, b));
-      if (isActive(s.info.sid, b.name)) row.setAttribute('aria-current', 'true');
-      row.title = b.type === 'status' ? `${s.info.name} (${stateLabel(s.info.state)})` : b.name;
-      row.addEventListener('click', () => activate(s.info.sid, b.name));
-      row.addEventListener('keydown', (e) => {
-        if (e.key === 'Delete' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
-          e.preventDefault();
-          closingFrom = { bar: 'tree', at: performance.now() };
-          void closeTab(s.info.sid, b);
-        }
+      row.setAttribute('aria-label', tabName(sid, b) + (hidden.length ? ` · ${hidden.length} ventanas plegadas${unread ? `, ${unread} sin leer` : ''}` : ''));
+      row.title = isNet ? `${s.info.name} (${stateLabel(s.info.state)})` : b.name;
+      row.addEventListener('click', () => activate(sid, b.name));
+      row.addEventListener('dblclick', (e) => {
+        if (isNet && hasChildren && !(e.target as HTMLElement).closest('.tab-x')) toggleNet(sid, !treeCollapsed.has(sid), row);
       });
-      row.addEventListener('contextmenu', (e) => tabMenu(e, s.info.sid, b, row, 'right'));
-      net.append(row);
+      row.addEventListener('keydown', (e) => treeKey(e, row, sid, b));
+      row.addEventListener('contextmenu', (e) => tabMenu(e, sid, b, row, 'right'));
+      (isNet ? net : group).append(row);
     }
+    if (group.childElementCount) net.append(group);
     tree.append(net);
   }
-  // El foco sigue en la misma pestaña o, si se ha cerrado, en la activa.
-  if (had) (tabById(tree, had) ?? tree.querySelector<HTMLElement>('.item.active'))?.focus({ preventScroll: true });
+  // El foco sigue en la misma pestaña o, si se ha cerrado o plegado, en la activa (o en su red).
+  if (had) (tabById(tree, had) ?? visibleTreeRows().find((r) => r.classList.contains('active')) ?? visibleTreeRows()[0])?.focus({ preventScroll: true });
+  // Si la activa queda dentro de una red plegada, la parada de Tab pasa a la fila de esa red.
+  if (!visibleTreeRows().some((r) => r.tabIndex === 0)) {
+    const act = tree.querySelector<HTMLElement>('.item.active');
+    const stop = act?.closest('.net')?.querySelector<HTMLElement>('.net-row') ?? visibleTreeRows()[0];
+    if (stop) stop.tabIndex = 0;
+  }
   renderSwitchbar();
+}
+
+/** Filas del árbol que se ven (las de redes plegadas no). */
+const visibleTreeRows = (): HTMLElement[] => [...$('tree').querySelectorAll<HTMLElement>('.item')].filter((r) => !r.closest('[hidden]'));
+
+function toggleNet(sid: string, collapse: boolean, from?: HTMLElement): void {
+  if (collapse) treeCollapsed.add(sid);
+  else treeCollapsed.delete(sid);
+  const id = from?.dataset.win;
+  const focused = from && document.activeElement === from;
+  renderTree();
+  if (focused && id) tabById($('tree'), id)?.focus();
+  announce(collapse ? 'Red plegada' : 'Red desplegada');
+}
+
+/** Teclado del árbol de redes (patrón treeview de WAI-ARIA, con la selección siguiendo al foco). */
+function treeKey(e: KeyboardEvent, row: HTMLElement, sid: string, b: BufferState): void {
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  const rows = visibleTreeRows();
+  const i = rows.indexOf(row);
+  const isNet = b.type === 'status';
+  const expandable = row.hasAttribute('aria-expanded');
+  const go = (to: HTMLElement | undefined) => {
+    if (!to) return;
+    e.preventDefault();
+    const id = to.dataset.win;
+    const target = orderedWindows().find((x) => winId(x.sid, x.b.name) === id);
+    if (target) activate(target.sid, target.b.name, false);
+    tabById($('tree'), id)?.focus();
+  };
+  switch (e.key) {
+    case 'ArrowDown': return go(rows[i + 1]);
+    case 'ArrowUp': return go(rows[i - 1]);
+    case 'Home': return go(rows[0]);
+    case 'End': return go(rows[rows.length - 1]);
+    case 'ArrowRight':
+      e.preventDefault();
+      if (isNet && expandable && treeCollapsed.has(sid)) return toggleNet(sid, false, row);
+      if (isNet && expandable) return go(rows[i + 1]);
+      return;
+    case 'ArrowLeft':
+      e.preventDefault();
+      if (isNet && expandable && !treeCollapsed.has(sid)) return toggleNet(sid, true, row);
+      if (!isNet) return go(row.closest('.net')?.querySelector<HTMLElement>('.net-row') ?? undefined);
+      return;
+    case '*':
+      e.preventDefault();
+      if (treeCollapsed.size) {
+        treeCollapsed.clear();
+        renderTree();
+        tabById($('tree'), row.dataset.win)?.focus();
+      }
+      return;
+    case 'Delete':
+      if (e.shiftKey) return;
+      e.preventDefault();
+      closingFrom = { bar: 'tree', at: performance.now() };
+      void closeTab(sid, b);
+      return;
+  }
+  // Escribir una letra salta a la siguiente fila visible cuyo nombre empieza por ella (sin contar # y &).
+  if (e.key.length === 1 && /\S/.test(e.key)) {
+    const ch = e.key.toLowerCase();
+    const name = (r: HTMLElement) => (r.querySelector('.label')?.textContent ?? '').toLowerCase().replace(/^[#&!+]+/, '');
+    const order = [...rows.slice(i + 1), ...rows.slice(0, i + 1)];
+    const hit = order.find((r) => name(r).startsWith(ch)) ?? order.find((r) => (r.querySelector('.label')?.textContent ?? '').toLowerCase().startsWith(ch));
+    if (hit) go(hit);
+  }
 }
 
 /** Supr sobre una pestaña: al cerrarse, el foco se queda en la barra (en la pestaña vecina que pasa a activa). */
@@ -1316,6 +1424,7 @@ function onUi(ev: UiEvent): void {
       const { type: _type, ...info } = ev;
       ensureSession(info);
       renderStatus();
+      renderNotify();
       // Un cambio que solo afecta al lag no necesita redibujar nada más.
       if (before && before.state === ev.state && before.nick === ev.nick && before.name === ev.name && before.network === ev.network) break;
       renderTree();
@@ -1477,6 +1586,7 @@ function onUi(ev: UiEvent): void {
     case 'settings':
       st.settings = ev.settings;
       applySettings();
+      renderNotify();
       renderStatus();
       for (const w of wins.values()) {
         renderHeader(w);
@@ -2051,6 +2161,7 @@ const ACTIONS: Record<string, (arg?: string, e?: MouseEvent | KeyboardEvent) => 
   logs: () => openLogs(),
   dcc: () => openDcc(),
   ignore: () => openIgnore(),
+  notifyList: () => openNotify(),
   fkeys: () => openFkeys(),
   scripts: () => openScripts(),
   servicesEditor: () => {
@@ -2127,6 +2238,7 @@ function barContext(): BarContext {
       active: isActive(wsid, wb.name), unread: wb.unread, highlight: wb.highlight,
     })),
     servicesNet: s ? netName(s) : undefined,
+    notifyOnline: st.settings.notify.filter((n) => [...sessions.values()].some((x) => x.info.state === 'connected' && x.info.presence?.online[n.toLowerCase()] !== undefined)).length,
     dccCount: [...dccs.values()].filter((d) => d.status === 'active' || d.status === 'offered' || d.status === 'waiting').length,
   };
 }
@@ -2297,7 +2409,7 @@ document.addEventListener('pointerdown', disarm, true);
 const ZONES: { box: () => HTMLElement | null; target: (box: HTMLElement) => HTMLElement | null }[] = [
   { box: () => $('toolbar'), target: (z) => z.querySelector<HTMLElement>('.tb[tabindex="0"]') ?? z.querySelector<HTMLElement>('.tb') },
   { box: () => $('switchbar'), target: (z) => z.querySelector<HTMLElement>('.sw.active') ?? z.querySelector<HTMLElement>('.sw') },
-  { box: () => $('tree'), target: (z) => z.querySelector<HTMLElement>('.item.active') ?? z.querySelector<HTMLElement>('.item') },
+  { box: () => $('tree'), target: (z) => z.querySelector<HTMLElement>('.item[tabindex="0"]') ?? z.querySelector<HTMLElement>('.item') },
   { box: () => document.querySelector<HTMLElement>('.win.active .log'), target: (z) => (z.hasAttribute('tabindex') ? z : null) },
   { box: () => document.querySelector<HTMLElement>('.win.active .nicks'), target: (z) => z.querySelector<HTMLElement>('.nick-row[tabindex="0"]') ?? z.querySelector<HTMLElement>('.nick-row') },
   { box: () => document.querySelector<HTMLElement>('.win.active .input-form'), target: (z) => z.querySelector<HTMLElement>('.input') },

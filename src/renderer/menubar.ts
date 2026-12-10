@@ -55,6 +55,8 @@ export interface BarContext {
   /** Red para «Servicios de X…» en Herramientas. */
   servicesNet?: string;
   dccCount: number;
+  /** Cuántos de la lista de avisos están en línea (en alguna red). */
+  notifyOnline?: number;
 }
 
 const JP: [JoinPartMode, string][] = [['all', '&Todas'], ['talkers', '&Solo de quien ha hablado'], ['none', '&Ninguna']];
@@ -182,6 +184,7 @@ export function barMenu(name: BarMenu, c: BarContext): MenuItem[] {
         { label: 'Buscar en el &historial…', key: key('logs'), hint: 'registros', run: run('logs') },
         null,
         { label: '&Transferencias de archivos…', hint: c.dccCount ? `${c.dccCount} · DCC` : 'DCC', run: run('dcc') },
+        { label: '&Lista de avisos…', hint: c.notifyOnline ? `${c.notifyOnline} en línea` : 'notify', run: run('notifyList') },
         { label: '&Ignorados…', run: run('ignore') },
         { label: 'Teclas de &función…', run: run('fkeys') },
         { label: '&Scripts…', key: key('scripts'), run: run('scripts') },

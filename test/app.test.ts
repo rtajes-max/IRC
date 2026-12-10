@@ -377,11 +377,68 @@ describe('avisos de amigos (/notify)', () => {
     await waitFor(() => got.includes('MONITOR + Luis'), 'MONITOR al añadir');
     sock!.write(':srv 730 yo :ana!u@h,Luis!u@h\r\n:srv 731 yo :ana\r\n');
     const notes = () => ev.flatMap((e) => (e.type === 'line' ? [e.line.text] : []));
-    await waitFor(() => notes().includes('ana se ha desconectado'), 'avisos');
-    expect(notes()).toEqual(expect.arrayContaining(['ana está en línea', 'Luis está en línea', 'ana se ha desconectado']));
+    await waitFor(() => notes().includes('ana se ha desconectado de L'), 'avisos');
+    expect(notes()).toEqual(expect.arrayContaining(['ana está en línea en L', 'Luis está en línea en L', 'ana se ha desconectado de L']));
+    const info = ev.filter((e) => e.type === 'session').at(-1) as Extract<UiEvent, { type: 'session' }>;
+    expect(Object.keys(info.presence!.online)).toEqual(['luis']);
+    expect(info.presence!.method).toBe('monitor');
     app.input(sid, '*', '/notify -r ana');
     await waitFor(() => got.includes('MONITOR - ana'), 'MONITOR al quitar');
     expect(app.settings.notify).toEqual(['Luis']);
+    app.shutdown();
+    srv.close();
+  });
+});
+
+describe('lista de avisos sin MONITOR (ISON)', () => {
+  it('pregunta con ISON, no escribe la respuesta, anuncia cambios y guarda notas', async () => {
+    const net = await import('node:net');
+    const got: string[] = [];
+    let online = 'ana';
+    const srv = net.createServer((s) => {
+      s.setEncoding('utf8');
+      s.on('error', () => undefined);
+      let buf = '';
+      s.on('data', (d: string) => {
+        buf += d;
+        let i: number;
+        while ((i = buf.indexOf('\r\n')) !== -1) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          got.push(line);
+          if (line.startsWith('USER ')) s.write(':srv 001 yo :Hola\r\n:srv 376 yo :Fin del MOTD\r\n');
+          if (line.startsWith('ISON ')) s.write(`:srv 303 yo :${online}\r\n`);
+        }
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as import('node:net').AddressInfo).port;
+    const app = new AppCore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'onda-ison-')) });
+    const ev: UiEvent[] = [];
+    app.on('ui', (e: UiEvent) => ev.push(e));
+    app.updateSettings({ notify: ['ana', 'luis'] });
+    const sid = app.connect({ name: 'L', host: '127.0.0.1', port, tls: false, nick: 'yo' });
+    const notes = () => ev.flatMap((e) => (e.type === 'line' ? [e.line.text] : []));
+    await waitFor(() => got.includes('ISON ana luis'), 'ISON al conectar');
+    await waitFor(() => notes().includes('ana está en línea en L'), 'aviso de ana');
+    // La primera comprobación no anuncia a quien no está, y la respuesta 303 no se escribe.
+    expect(notes().some((t) => /luis/.test(t) || /:ana$|^ana$/.test(t))).toBe(false);
+    const last = () => ev.filter((e) => e.type === 'session').at(-1) as Extract<UiEvent, { type: 'session' }>;
+    expect(last().presence).toMatchObject({ checked: true, method: 'ison' });
+    expect(Object.keys(last().presence!.online)).toEqual(['ana']);
+    // Cambia quién está: luis entra y ana sale.
+    online = 'luis';
+    (app as unknown as { pollIson(s: unknown): void }).pollIson((app as unknown as { sessions: Map<string, unknown> }).sessions.get(sid));
+    await waitFor(() => notes().includes('ana se ha desconectado de L') && notes().includes('luis está en línea en L'), 'cambios');
+    // Añadir pregunta enseguida y guarda la nota; quitar borra la nota.
+    app.addNotify('eva', 'la de clase');
+    await waitFor(() => got.includes('ISON ana luis eva'), 'ISON al añadir');
+    expect(app.settings.notifyNotes).toEqual({ eva: 'la de clase' });
+    app.input(sid, '*', '/notify pepe amigo de luis');
+    expect(app.settings.notifyNotes).toMatchObject({ pepe: 'amigo de luis' });
+    app.removeNotify('EVA');
+    expect(app.settings.notify).toEqual(['ana', 'luis', 'pepe']);
+    expect(app.settings.notifyNotes).toEqual({ pepe: 'amigo de luis' });
     app.shutdown();
     srv.close();
   });

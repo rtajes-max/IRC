@@ -289,6 +289,7 @@ const MORE_SETTINGS: [string, string, () => void][] = [
   ['Servidores y redes', '<path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/>', () => $('btn-connect').click()],
   ['Sistema de ausencia', '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>', () => openAway()],
   ['Teclas de función', '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>', () => openFkeys()],
+  ['Lista de avisos', '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/>', () => openNotify()],
   ['Ignorados', '<circle cx="12" cy="12" r="8"/><path d="M6.5 6.5l11 11"/>', () => openIgnore()],
   ['Scripts', '<path d="M8 6l-5 6 5 6M16 6l5 6-5 6M13 4l-2 16"/>', () => void openScripts()],
   ['Transferencias de archivos', '<path d="M7 4v14M3 14l4 4 4-4M17 20V6M13 10l4-4 4 4"/>', () => openDcc()],
@@ -814,3 +815,193 @@ export function openAbout(version: string): void {
   $('about-version').textContent = version || 'Onda IRC';
   dialog('dlg-about').showModal();
 }
+
+// ------------------------------------------------------------------ Lista de avisos (notify)
+
+const nkey = (n: string) => n.toLowerCase();
+let notifySel = '';
+
+/** Estado de un nick en las redes conectadas: en línea (dónde y desde cuándo), desconectado, comprobando o sin conexión. */
+export function notifyState(nick: string): { online: boolean; text: string } {
+  const connected = [...sessions.values()].filter((s) => s.info.state === 'connected');
+  if (!connected.length) return { online: false, text: 'Sin conexión' };
+  const where = connected.filter((s) => s.info.presence?.online[nkey(nick)] !== undefined);
+  if (where.length) {
+    const since = Math.min(...where.map((s) => s.info.presence!.online[nkey(nick)]!));
+    const hhmm = new Date(since).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+    return { online: true, text: `En línea en ${where.map((s) => s.info.name).join(', ')} · desde las ${hhmm}` };
+  }
+  if (connected.some((s) => !s.info.presence?.checked)) return { online: false, text: 'Comprobando…' };
+  return { online: false, text: 'Desconectado' };
+}
+
+const notifyRows = () => [...$('notify-list').querySelectorAll<HTMLElement>('.item-n')];
+
+function selectNotify(row: HTMLElement | undefined, focus = true): void {
+  for (const r of notifyRows()) {
+    const on = r === row;
+    r.setAttribute('aria-selected', String(on));
+    r.tabIndex = on ? 0 : -1;
+  }
+  notifySel = row?.dataset.nick ?? '';
+  if (row && focus) {
+    row.focus();
+    row.scrollIntoView({ block: 'nearest' });
+  }
+  for (const id of ['notify-query', 'notify-whois', 'notify-edit', 'notify-remove']) $<HTMLButtonElement>(id).disabled = !row;
+}
+
+/** Repinta la lista (si está abierta): en línea primero, luego por orden alfabético. Conserva la selección y el foco. */
+export function renderNotify(): void {
+  const dlg = dialog('dlg-notify');
+  if (!dlg.open) return;
+  const list = $('notify-list');
+  const hadFocus = list.contains(document.activeElement);
+  const notes = st.settings.notifyNotes ?? {};
+  const items = st.settings.notify.map((nick) => ({ nick, ...notifyState(nick), note: notes[nkey(nick)] ?? '' }));
+  items.sort((a, b) => Number(b.online) - Number(a.online) || a.nick.localeCompare(b.nick, 'es', { sensitivity: 'base' }));
+  list.replaceChildren();
+  if (!items.length) list.append(el('div', 'empty', 'Aún no vigilas a nadie. Escribe un nick arriba y pulsa Intro.'));
+  let selected: HTMLElement | undefined;
+  for (const it of items) {
+    const row = el('div', 'notify-row item-n');
+    row.setAttribute('role', 'option');
+    row.dataset.nick = it.nick;
+    row.tabIndex = -1;
+    const dot = el('span', 'pdot' + (it.online ? ' on' : ''));
+    dot.setAttribute('aria-hidden', 'true');
+    row.append(dot, el('span', 'nk', it.nick), el('span', 'ps' + (it.online ? ' on' : ''), it.text), el('span', 'nt', it.note));
+    row.setAttribute('aria-label', `${it.nick}, ${it.text}${it.note ? `. Nota: ${it.note}` : ''}`);
+    row.title = `${it.nick} · ${it.text}${it.note ? ` · ${it.note}` : ''}\nDoble clic o Intro: conversación privada · Supr: quitar · F2: cambiar la nota`;
+    row.addEventListener('click', () => selectNotify(row));
+    row.addEventListener('dblclick', () => notifyAction('query', it.nick));
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      notifyMenu(row, e.clientX, e.clientY);
+    });
+    if (nkey(it.nick) === nkey(notifySel)) selected = row;
+    list.append(row);
+  }
+  const first = notifyRows()[0];
+  if (first && !selected) first.tabIndex = 0;
+  selectNotify(selected, hadFocus);
+  if (!selected && hadFocus) first?.focus();
+  const methods = new Set([...sessions.values()].filter((s) => s.info.state === 'connected').map((s) => s.info.presence?.method ?? 'ison'));
+  $('notify-method').textContent = !methods.size
+    ? 'Sin conexión: el estado se comprobará al conectar.'
+    : methods.has('ison')
+      ? 'En las redes sin avisos inmediatos (MONITOR) se comprueba cada minuto.'
+      : 'Los cambios llegan al momento.';
+}
+
+/** Conexión donde actuar sobre un nick: una en la que esté en línea o, si no, la activa (o la primera conectada). */
+function notifySid(nick: string): string | null {
+  const connected = [...sessions.values()].filter((s) => s.info.state === 'connected');
+  const on = connected.find((s) => s.info.presence?.online[nkey(nick)] !== undefined);
+  return on?.info.sid ?? connected.find((s) => s.info.sid === st.active.sid)?.info.sid ?? connected[0]?.info.sid ?? null;
+}
+
+async function notifyAction(what: 'query' | 'whois' | 'note' | 'remove', nick = notifySel): Promise<void> {
+  if (!nick) return;
+  if (what === 'remove') {
+    const rows = notifyRows();
+    const i = rows.findIndex((r) => r.dataset.nick === nick);
+    notifySel = rows[i + 1]?.dataset.nick ?? rows[i - 1]?.dataset.nick ?? '';
+    await window.onda.invoke('notify:remove', nick);
+    renderNotify();
+    const next = notifyRows().find((r) => r.dataset.nick === notifySel);
+    if (next) selectNotify(next);
+    else $('notify-nick').focus();
+    return;
+  }
+  if (what === 'note') {
+    const notes = st.settings.notifyNotes ?? {};
+    const v = await askFields(`Nota sobre ${nick}`, [{ label: 'Nota', value: notes[nkey(nick)] ?? '', placeholder: 'Quién es, de qué lo conoces…' }], { ok: 'Guardar' });
+    if (v) await window.onda.invoke('notify:note', nick, v[0] ?? '');
+    notifyRows().find((r) => r.dataset.nick === nick)?.focus();
+    return;
+  }
+  const sid = notifySid(nick);
+  if (!sid) {
+    $('notify-method').textContent = 'Conéctate a una red para hablar con alguien o pedir su información.';
+    return;
+  }
+  dialog('dlg-notify').close();
+  await window.onda.invoke('input', sid, STATUS, what === 'query' ? `/query ${nick}` : `/whois ${nick} ${nick}`);
+}
+
+function notifyMenu(row: HTMLElement, x: number, y: number, opts: MenuOptions = {}): void {
+  const nick = row.dataset.nick ?? '';
+  selectNotify(row, false);
+  showMenu(x, y, [
+    { label: '&Conversación privada', key: 'Intro', run: () => void notifyAction('query', nick) },
+    { label: '&Información', hint: 'whois', run: () => void notifyAction('whois', nick) },
+    { label: 'Cambiar la &nota…', key: 'F2', run: () => void notifyAction('note', nick) },
+    { label: 'Copiar el ni&ck', run: () => void window.onda.invoke('clipboard:write', nick) },
+    null,
+    { label: '&Quitar de la lista', key: 'Supr', danger: true, run: () => void notifyAction('remove', nick) },
+  ], { opener: row, label: nick, ...opts });
+}
+
+export function openNotify(prefill = ''): void {
+  const dlg = dialog('dlg-notify');
+  if (!dlg.open) dlg.showModal();
+  $<HTMLInputElement>('notify-nick').value = prefill;
+  $<HTMLInputElement>('notify-note').value = '';
+  renderNotify();
+  const first = notifyRows()[0];
+  if (prefill || !first) $('notify-nick').focus();
+  else selectNotify(notifyRows().find((r) => r.dataset.nick === notifySel) ?? first);
+}
+
+$('notify-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const nickBox = $<HTMLInputElement>('notify-nick');
+  const nick = nickBox.value.trim().replace(/^[@+%&~]/, '');
+  if (!nick) return nickBox.focus();
+  if (/[\s,!@*?]/.test(nick)) {
+    $('notify-method').textContent = 'Escribe solo el nick, sin espacios ni máscaras.';
+    return nickBox.focus();
+  }
+  await window.onda.invoke('notify:add', nick, $<HTMLInputElement>('notify-note').value);
+  notifySel = nick;
+  renderNotify();
+  nickBox.value = '';
+  $<HTMLInputElement>('notify-note').value = '';
+  nickBox.focus();
+});
+$('notify-query').addEventListener('click', () => void notifyAction('query'));
+$('notify-whois').addEventListener('click', () => void notifyAction('whois'));
+$('notify-edit').addEventListener('click', () => void notifyAction('note'));
+$('notify-remove').addEventListener('click', () => void notifyAction('remove'));
+$('notify-list').addEventListener('keydown', (e) => {
+  const rows = notifyRows();
+  if (!rows.length) return;
+  const cur = rows.findIndex((r) => r.getAttribute('aria-selected') === 'true');
+  const go = (i: number) => {
+    e.preventDefault();
+    selectNotify(rows[Math.max(0, Math.min(rows.length - 1, i))]);
+  };
+  if (e.key === 'ArrowDown') go(cur + 1);
+  else if (e.key === 'ArrowUp') go(cur < 0 ? 0 : cur - 1);
+  else if (e.key === 'Home') go(0);
+  else if (e.key === 'End') go(rows.length - 1);
+  else if (e.key === 'PageDown') go(cur + 10);
+  else if (e.key === 'PageUp') go(cur - 10);
+  else if (cur < 0) return;
+  else if (e.key === 'Enter') {
+    e.preventDefault();
+    void notifyAction('query');
+  } else if (e.key === 'Delete') {
+    e.preventDefault();
+    void notifyAction('remove');
+  } else if (e.key === 'F2') {
+    e.preventDefault();
+    void notifyAction('note');
+  } else if ((e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu') {
+    e.preventDefault();
+    const r = rows[cur].getBoundingClientRect();
+    notifyMenu(rows[cur], r.left + 24, r.bottom, { byKeyboard: true, anchor: r });
+  }
+});

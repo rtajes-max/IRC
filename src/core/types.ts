@@ -42,6 +42,8 @@ export interface Settings {
   ignore: string[];
   /** Nicks de los que se avisa cuando entran o salen de la red. */
   notify: string[];
+  /** Nota de cada nick de la lista de avisos (clave: nick en minúsculas). */
+  notifyNotes?: Record<string, string>;
   /** Sistema de ausencia: mensaje por defecto, respuesta automática y sufijo opcional para el nick. */
   awayMessage: string;
   awayAutoReply: boolean;
@@ -120,6 +122,8 @@ export interface SessionInfo {
   /** ISUPPORT PREFIX («(qaohv)~&@%+») y CHANMODES («beI,k,l,imnpst»), para saber qué modos admite la red. */
   prefix?: string;
   chanmodes?: string;
+  /** Lista de avisos en esta red: nicks en línea (minúsculas → desde cuándo, ms), si ya se ha comprobado y cómo. */
+  presence?: { online: Record<string, number>; checked: boolean; method: 'monitor' | 'ison' };
 }
 
 export interface DccInfo {

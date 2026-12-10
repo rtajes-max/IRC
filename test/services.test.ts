@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AppCore } from '../src/core/app';
 import {
+  popupIndent, popupLines, popupMove, popupText,
   SERVICE_PRESETS, detectServices, fillServiceCommand, isServiceBot, maskServiceSecret, parseServiceMenu, presetById, serviceCommandUsable, servicePrompts,
 } from '../src/core/services';
 import { UiEvent } from '../src/core/types';
@@ -114,5 +115,39 @@ describe('órdenes a los bots de servicios', () => {
     expect(maskServiceSecret('SET PASSWORD nueva')).toBe('SET PASSWORD ••••••');
     expect(maskServiceSecret('OP #noia ana')).toBe('OP #noia ana');
     expect(maskServiceSecret('INFO ana')).toBe('INFO ana');
+  });
+});
+
+describe('edición de menús línea a línea', () => {
+  const text = 'Dar op:/msg $chanbot OP $chan $nick\n-\nAcceso\n.Ver:/msg $chanbot ACCESS $chan LIST\n.Quitar:/msg $chanbot ACCESS $chan DEL $nick\nInfo:/msg $nickbot INFO $nick';
+  it('lee y escribe la sintaxis de popups sin perder nada', () => {
+    const l = popupLines(text);
+    expect(l.map((x) => [x.depth, x.kind, x.label])).toEqual([
+      [0, 'item', 'Dar op'], [0, 'sep', ''], [0, 'sub', 'Acceso'], [1, 'item', 'Ver'], [1, 'item', 'Quitar'], [0, 'item', 'Info'],
+    ]);
+    expect(popupText(l)).toBe(text);
+    expect(popupLines('; comentario\n\nA:b')).toHaveLength(1);
+    // Un salto de nivel imposible se corrige.
+    expect(popupLines('A:b\n..C:d')[1]!.depth).toBe(0);
+  });
+  it('mueve una entrada o un submenú entero dentro de su nivel', () => {
+    const l = popupLines(text);
+    const up = popupMove(l, 5, -1)!; // Info sube por encima del submenú Acceso completo
+    expect(up.index).toBe(2);
+    expect(up.lines.map((x) => x.label)).toEqual(['Dar op', '', 'Info', 'Acceso', 'Ver', 'Quitar']);
+    const down = popupMove(l, 2, 1)!; // el submenú baja con sus hijos
+    expect(down.lines.map((x) => x.label)).toEqual(['Dar op', '', 'Info', 'Acceso', 'Ver', 'Quitar']);
+    expect(down.index).toBe(3);
+    expect(popupMove(l, 3, -1)).toBeNull(); // primera de su submenú
+    expect(popupMove(l, 4, 1)).toBeNull(); // última de su submenú
+  });
+  it('mete y saca entradas de un submenú', () => {
+    const l = popupLines(text);
+    const out = popupIndent(l, 4, -1)!; // «Quitar» sale de Acceso y queda justo después
+    expect(out.lines.map((x) => `${x.depth}${x.label}`)).toEqual(['0Dar op', '0', '0Acceso', '1Ver', '0Quitar', '0Info']);
+    const back = popupIndent(out.lines, 4, 1)!; // y vuelve a entrar al final de Acceso
+    expect(popupText(back.lines)).toBe(text);
+    expect(popupIndent(l, 0, 1)).toBeNull(); // no hay submenú encima
+    expect(popupIndent(l, 0, -1)).toBeNull(); // ya está arriba del todo
   });
 });
