@@ -4,7 +4,7 @@ import type { ChannelListEntry, DccInfo, NetworkConfig, ScriptInfo, Settings } f
 import { $, el } from './dom';
 import { fmtSize } from './format';
 import { ChanSort, ChanSortKey, nextSort, normalizeChannels, pushRecent, visibleChannels } from './logic';
-import { showMenu } from './menu';
+import { MenuOptions, showMenu } from './menu';
 import { LOCAL, STATUS, dccs, getBuffer, send, sessions, st } from './state';
 
 export function dialog(id: string): HTMLDialogElement {
@@ -393,7 +393,7 @@ function selectChanRow(row: HTMLElement | undefined, focus = true): void {
   row.scrollIntoView({ block: 'nearest' });
 }
 
-function chanRowMenu(row: HTMLElement, x: number, y: number): void {
+function chanRowMenu(row: HTMLElement, x: number, y: number, opts: MenuOptions = {}): void {
   const name = row.dataset.name ?? '';
   selectChanRow(row, false);
   showMenu(x, y, [
@@ -404,7 +404,7 @@ function chanRowMenu(row: HTMLElement, x: number, y: number): void {
     }],
     null,
     ['Copiar el nombre', () => window.onda.invoke('clipboard:write', name)],
-  ]);
+  ], { opener: row, label: name, ...opts });
 }
 
 function renderSortHead(): void {
@@ -502,7 +502,7 @@ $('list-results').addEventListener('keydown', (e) => {
     if (!row) return;
     e.preventDefault();
     const r = row.getBoundingClientRect();
-    chanRowMenu(row, r.left + 24, r.bottom);
+    chanRowMenu(row, r.left + 24, r.bottom, { byKeyboard: true, anchor: r });
   }
 });
 $('list-head').addEventListener('click', (e) => {

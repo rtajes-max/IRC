@@ -4,7 +4,7 @@ import type {
 } from '../core/types';
 import { $, el, key } from './dom';
 import { appendFormatted, fmtSize, nickColor, splitRelay } from './format';
-import { MenuItem, hideMenu, inMenu, showMenu } from './menu';
+import { MenuItem, MenuOptions, hideMenu, inMenu, literal, menuFrom, showMenu } from './menu';
 import { syncDialog } from './script-dialogs';
 import { openServers } from './servers';
 import { chanCentralEvent, openChanCentral, rememberTopic } from './chancentral';
@@ -260,6 +260,7 @@ function ensureWin(sid: string, b: BufferState): Win {
     if (t.closest('.nick') && !window.getSelection()?.toString()) return; // el nick tiene su propio menú
     e.preventDefault();
     const { clientX, clientY } = e;
+    const opts = menuFrom(e);
     const selection = window.getSelection()?.toString() ?? '';
     const link = t.closest('a') as HTMLAnchorElement | null;
     const row = t.closest('.row') as HTMLElement | null;
@@ -277,7 +278,7 @@ function ensureWin(sid: string, b: BufferState): Win {
     // Popups de los scripts para canal, privado o estado
     const extra = await scriptItems();
     if (extra.length) items.push(null, ...extra);
-    showMenu(clientX, clientY, items);
+    showMenu(clientX, clientY, items, opts);
   });
   // Doble clic en la conversación de un canal: ventana de modos y tema (como la «Channel Central» de mIRC).
   wlog.addEventListener('dblclick', (e) => {
@@ -292,7 +293,7 @@ function ensureWin(sid: string, b: BufferState): Win {
     const text = stripFormatting(getBuffer(sid, b.name)?.topic ?? '');
     if (!text) return;
     e.preventDefault();
-    showMenu(e.clientX, e.clientY, [['Copiar el tema', () => window.onda.invoke('clipboard:write', text)]]);
+    showMenu(e.clientX, e.clientY, [['Copiar el tema', () => window.onda.invoke('clipboard:write', text)]], menuFrom(e));
   });
   attachInput(w);
   renderHeader(w);
@@ -331,7 +332,7 @@ function renderTree(): void {
       row.addEventListener('click', () => activate(s.info.sid, b.name));
       row.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        showMenu(e.clientX, e.clientY, windowActions(s.info.sid, b));
+        showMenu(e.clientX, e.clientY, windowActions(s.info.sid, b), menuFrom(e, { label: windowLabelText(s.info.sid, b) }));
       });
       net.append(row);
     }
@@ -368,7 +369,7 @@ function renderSwitchbar(): void {
       });
       btn.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        showMenu(e.clientX, e.clientY, windowActions(s.info.sid, b));
+        showMenu(e.clientX, e.clientY, windowActions(s.info.sid, b), menuFrom(e, { label: windowLabelText(s.info.sid, b) }));
       });
       bar.append(btn);
     }
@@ -398,6 +399,8 @@ function renderNicks(w: Win | undefined = winOf(st.active.sid, st.active.buffer)
   if (!w) return;
   const b = getBuffer(w.sid, w.name);
   const pane = w.nicks;
+  // Si el foco estaba en un nick, vuelve a él tras repintar (p. ej. al darle op desde su menú).
+  const focused = pane.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.nick : undefined;
   pane.hidden = !b || b.type !== 'channel';
   pane.replaceChildren();
   if (!b || b.type !== 'channel') return;
@@ -407,6 +410,7 @@ function renderNicks(w: Win | undefined = winOf(st.active.sid, st.active.buffer)
     row.type = 'button';
     row.append(el('span', 'pfx', n.prefix[0] ?? ''), document.createTextNode(n.nick));
     row.style.color = nickColor(n.nick);
+    row.dataset.nick = n.nick;
     row.title = `${n.nick} · doble clic: conversación privada · clic derecho: acciones`;
     if (w.selectedNick && key(w.selectedNick) === key(n.nick)) row.classList.add('selected');
     row.addEventListener('click', () => {
@@ -420,10 +424,11 @@ function renderNicks(w: Win | undefined = winOf(st.active.sid, st.active.buffer)
       w.selectedNick = n.nick;
       pane.querySelectorAll('.nick-row.selected').forEach((r) => r.classList.remove('selected'));
       row.classList.add('selected');
-      void nickMenu(e.clientX, e.clientY, n.nick, w.sid, b.name);
+      void nickMenu(e.clientX, e.clientY, n.nick, w.sid, b.name, menuFrom(e, { side: 'left' }));
     });
     pane.append(row);
   }
+  if (focused) [...pane.querySelectorAll<HTMLElement>('.nick-row')].find((r) => key(r.dataset.nick ?? '') === key(focused))?.focus({ preventScroll: true });
   if (b.relayed.size) {
     pane.append(el('div', 'count bridge', 'Por puentes'));
     for (const [name, network] of [...b.relayed].sort((x, y) => x[0].localeCompare(y[0]))) {
@@ -479,7 +484,7 @@ function openQuery(sid: string, nick: string): void {
 
 const isIgnored = (nick: string) => st.settings.ignore.some((m) => key(m) === key(nick));
 
-async function nickMenu(x: number, y: number, nick: string, sid = st.active.sid, buffer = st.active.buffer): Promise<void> {
+async function nickMenu(x: number, y: number, nick: string, sid = st.active.sid, buffer = st.active.buffer, opts: MenuOptions = {}): Promise<void> {
   const extra = await scriptItems(nick);
   const b = getBuffer(sid, buffer);
   const chan = b?.type === 'channel' ? b.name : '';
@@ -543,7 +548,7 @@ async function nickMenu(x: number, y: number, nick: string, sid = st.active.sid,
   );
   if (isMe) items.splice(0, 1);
   if (extra.length) items.push(null, ...extra);
-  showMenu(x, y, items);
+  showMenu(x, y, items, { label: `Acciones para ${nick}`, ...opts });
 }
 
 // ------------------------------------------------- menús de las ventanas
@@ -568,7 +573,7 @@ function closeX(sid: string, b: BufferState): HTMLElement | null {
   if (!closable(sid, b)) return null;
   const x = el('span', 'tab-x', '×');
   x.title = closeLabel(b);
-  x.setAttribute('aria-label', closeLabel(b));
+  x.setAttribute('aria-hidden', 'true'); // fuera del nombre de la pestaña; con teclado se cierra desde su menú
   x.addEventListener('click', (e) => {
     e.stopPropagation();
     closeTab(sid, b);
@@ -577,11 +582,17 @@ function closeX(sid: string, b: BufferState): HTMLElement | null {
   return x;
 }
 
-function windowMenuLabel(sid: string, b: BufferState): string {
+/** Nombre de la ventana para el menú, sin letras de acceso (como texto). */
+function windowLabelText(sid: string, b: BufferState): string {
   if (b.type === 'channel') return `Canal ${b.name}`;
   if (b.type === 'query') return `Privado con ${b.name}`;
   if (b.type === 'status' && sid !== LOCAL) return `Servidor ${sessions.get(sid)?.info.name ?? ''}`;
   return 'Ventana';
+}
+
+/** Etiqueta del submenú de la ventana: el nombre del canal o de la red puede llevar «&». */
+function windowMenuLabel(sid: string, b: BufferState): string {
+  return literal(windowLabelText(sid, b));
 }
 
 /** Acciones sobre una ventana: las del canal, privado o servidor, y las comunes de la ventana. */
@@ -696,10 +707,13 @@ function setChannelJoinParts(sid: string, channel: string, mode: JoinPartMode | 
 
 function joinPartItems(sid: string, channel: string): MenuItem[] {
   const own = st.settings.joinPartsByChannel?.[chanKey(sid, channel)];
-  const tick = (on: boolean, label: string) => (on ? '✓ ' : '\u2003 ') + label;
+  const group = `Entradas y salidas en ${literal(channel)}`;
   return [
-    ...JOIN_PART_MODES.map((m): MenuItem => [tick(own === m, JOIN_PART_LABELS[m]), () => setChannelJoinParts(sid, channel, m)]),
-    [tick(!own, `Como en el resto (${JOIN_PART_LABELS[st.settings.joinParts ?? 'all'].toLowerCase()})`), () => setChannelJoinParts(sid, channel, null)],
+    ...JOIN_PART_MODES.map((m): MenuItem => ({ label: JOIN_PART_LABELS[m], radio: true, checked: own === m, group, run: () => setChannelJoinParts(sid, channel, m) })),
+    {
+      label: 'Como en el resto', hint: JOIN_PART_LABELS[st.settings.joinParts ?? 'all'].toLowerCase(), radio: true, checked: !own, group,
+      run: () => setChannelJoinParts(sid, channel, null),
+    },
   ];
 }
 
@@ -732,7 +746,7 @@ function lineRow(b: BufferState, line: Line): HTMLElement {
       nick.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        void nickMenu(e.clientX, e.clientY, line.nick!, st.active.sid, st.active.buffer);
+        void nickMenu(e.clientX, e.clientY, line.nick!, st.active.sid, st.active.buffer, menuFrom(e));
       });
     }
     row.append(nick);
@@ -1149,19 +1163,20 @@ document.addEventListener('contextmenu', (e) => {
     return window.onda.invoke('edit', action);
   };
   const editable = !box.readOnly && !box.disabled;
+  const opts = menuFrom(e, { opener: box });
   showMenu(e.clientX, e.clientY, [
     ...(has && editable ? ([['Cortar', act('cut')]] as MenuItem[]) : []),
     ...(has ? ([['Copiar', act('copy')]] as MenuItem[]) : []),
     ...(editable ? ([['Pegar', act('paste')]] as MenuItem[]) : []),
     ['Seleccionar todo', act('selectAll')],
-  ]);
+  ], opts);
 });
 
 document.addEventListener('click', (e) => {
   if (!$('context-menu').hidden && !inMenu(e.target)) hideMenu();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') hideMenu();
+  if (e.key === 'Escape' && !$('context-menu').hidden) hideMenu(true);
   // Alt+flechas: cambiar de ventana
   if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     e.preventDefault();
@@ -1275,11 +1290,12 @@ async function editTopic(): Promise<void> {
 }
 
 function menuItems(name: string): MenuItem[] {
-  const tick = (on: boolean, label: string) => (on ? '✓ ' : '\u2003 ') + label;
-  const toggle = (k: 'tree' | 'nicks' | 'switchbar' | 'toolbar' | 'statusbar', label: string): MenuItem => [tick(view[k], label), () => {
-    view[k] = !view[k];
-    applyView();
-  }];
+  const toggle = (k: 'tree' | 'nicks' | 'switchbar' | 'toolbar' | 'statusbar', label: string): MenuItem => ({
+    label, checked: view[k], run: () => {
+      view[k] = !view[k];
+      applyView();
+    },
+  });
   const click = (id: string) => () => $(id).click();
   switch (name) {
     case 'archivo':
@@ -1300,39 +1316,44 @@ function menuItems(name: string): MenuItem[] {
         toggle('tree', 'Árbol de redes'),
         toggle('nicks', 'Lista de nicks'),
         null,
-        ['Barra de ventanas en…', null],
-        ...(['top', 'bottom', 'left', 'right'] as const).map((pos): MenuItem => [
-          tick(view.switchPos === pos, '\u2003' + { top: 'Arriba', bottom: 'Abajo', left: 'Izquierda', right: 'Derecha' }[pos]),
-          () => {
+        { label: 'Barra de ventanas en…', header: true },
+        ...(['top', 'bottom', 'left', 'right'] as const).map((pos): MenuItem => ({
+          label: { top: 'Arriba', bottom: 'Abajo', left: 'Izquierda', right: 'Derecha' }[pos],
+          radio: true, checked: view.switchPos === pos, group: 'Barra de ventanas en…',
+          run: () => {
             view.switchPos = pos;
             view.switchbar = true;
             applyView();
           },
-        ]),
-        ['Barra de estado en…', null],
-        ...(['top', 'bottom'] as const).map((pos): MenuItem => [
-          tick(view.statusPos === pos, '\u2003' + { top: 'Arriba', bottom: 'Abajo' }[pos]),
-          () => {
+        })),
+        { label: 'Barra de estado en…', header: true },
+        ...(['top', 'bottom'] as const).map((pos): MenuItem => ({
+          label: { top: 'Arriba', bottom: 'Abajo' }[pos],
+          radio: true, checked: view.statusPos === pos, group: 'Barra de estado en…',
+          run: () => {
             view.statusPos = pos;
             view.statusbar = true;
             applyView();
           },
-        ]),
+        })),
         null,
-        [tick(st.settings.showTimestamps, 'Mostrar la hora'), () => window.onda.invoke('settings:update', { showTimestamps: !st.settings.showTimestamps })],
+        { label: 'Mostrar la hora', checked: !!st.settings.showTimestamps, run: () => window.onda.invoke('settings:update', { showTimestamps: !st.settings.showTimestamps }) },
         null,
-        ['Entradas y salidas en los canales', null],
-        ...JOIN_PART_MODES.map((m): MenuItem => [
-          tick((st.settings.joinParts ?? 'all') === m, '\u2003' + JOIN_PART_LABELS[m]),
-          () => window.onda.invoke('settings:update', { joinParts: m }),
-        ]),
+        { label: 'Entradas y salidas en los canales', header: true },
+        ...JOIN_PART_MODES.map((m): MenuItem => ({
+          label: JOIN_PART_LABELS[m], radio: true, checked: (st.settings.joinParts ?? 'all') === m, group: 'Entradas y salidas en los canales',
+          run: () => window.onda.invoke('settings:update', { joinParts: m }),
+        })),
         null,
-        ...(['classic', 'dark', 'light'] as const).map((t): MenuItem => [
-          tick(st.settings.theme === t, { classic: 'Tema clásico', dark: 'Tema oscuro', light: 'Tema claro' }[t]),
-          () => window.onda.invoke('settings:update', { theme: t }),
-        ]),
+        ...(['classic', 'dark', 'light'] as const).map((t): MenuItem => ({
+          label: { classic: 'Tema clásico', dark: 'Tema oscuro', light: 'Tema claro' }[t], radio: true, checked: st.settings.theme === t, group: 'Tema',
+          run: () => window.onda.invoke('settings:update', { theme: t }),
+        })),
         null,
-        [tick(st.settings.layout === 'classic', 'Texto compacto (estilo IRC)'), () => window.onda.invoke('settings:update', { layout: st.settings.layout === 'classic' ? 'modern' : 'classic' })],
+        {
+          label: 'Texto compacto (estilo IRC)', checked: st.settings.layout === 'classic',
+          run: () => window.onda.invoke('settings:update', { layout: st.settings.layout === 'classic' ? 'modern' : 'classic' }),
+        },
       ];
     case 'herramientas':
       return [
@@ -1340,13 +1361,13 @@ function menuItems(name: string): MenuItem[] {
         ['Lista de canales…', click('btn-list')],
         ['Transferencias DCC…', click('btn-dcc')],
         ...(st.active.sid !== LOCAL && sessions.has(st.active.sid)
-          ? ([[`Servicios de ${sessions.get(st.active.sid)!.info.name}…`, () => openServicesEditor(st.active.sid)]] as MenuItem[])
+          ? ([[`Servicios de ${literal(sessions.get(st.active.sid)!.info.name)}…`, () => openServicesEditor(st.active.sid)]] as MenuItem[])
           : []),
         ['Buscar en los registros…', click('btn-logs')],
-        ['Buscar en esta ventana (Ctrl+F)', () => {
+        { label: 'Buscar en esta ventana', key: 'Ctrl+F', run: () => {
           $('find').hidden = false;
           $('find-input').focus();
-        }],
+        } },
         null,
         ['Panel de control…', click('btn-panel')],
         ['Ajustes…', click('btn-settings')],
@@ -1389,9 +1410,14 @@ function menuItems(name: string): MenuItem[] {
         null,
       ];
       for (const s of sessions.values()) {
+        out.push({ label: literal(s.info.name), header: true, group: `ventanas-${s.info.sid}` });
         for (const b of s.buffers.values()) {
-          const label = b.type === 'status' ? s.info.name : `\u2003${b.name}`;
-          out.push([(isActive(s.info.sid, b.name) ? '✓ ' : '\u2003 ') + label, () => activate(s.info.sid, b.name)]);
+          out.push({
+            label: literal(b.type === 'status' ? (s.info.sid === LOCAL ? 'Consola' : 'Estado') : b.name),
+            radio: true, checked: isActive(s.info.sid, b.name), group: `ventanas-${s.info.sid}`,
+            hint: b.unread ? `${b.unread} sin leer` : undefined,
+            run: () => activate(s.info.sid, b.name),
+          });
         }
       }
       return out;
@@ -1403,11 +1429,23 @@ function menuItems(name: string): MenuItem[] {
       ];
   }
 }
-document.querySelectorAll<HTMLButtonElement>('#menubar button').forEach((btn) => {
+const barButtons = () => [...document.querySelectorAll<HTMLButtonElement>('#menubar button[data-menu]')];
+function openBarMenu(btn: HTMLButtonElement, byKeyboard: boolean): void {
+  const r = btn.getBoundingClientRect();
+  showMenu(r.left, r.bottom, menuItems(btn.dataset.menu ?? ''), {
+    anchor: r, side: 'below', byKeyboard, opener: btn, label: btn.textContent ?? '',
+    // ← / → en la raíz: el menú vecino de la barra
+    bar: (dir) => {
+      const all = barButtons();
+      const next = all[(all.indexOf(btn) + dir + all.length) % all.length];
+      if (next) openBarMenu(next, true);
+    },
+  });
+}
+barButtons().forEach((btn) => {
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
-    const r = btn.getBoundingClientRect();
-    showMenu(r.left, r.bottom, menuItems(btn.dataset.menu ?? ''));
+    openBarMenu(btn, e.detail === 0);
   });
 });
 
@@ -1424,32 +1462,34 @@ $('switchbar').addEventListener('contextmenu', (e) => {
   if ((e.target as HTMLElement).closest('.sw')) return;
   e.preventDefault();
   showMenu(e.clientX, e.clientY, [
-    ['Colocar la barra de ventanas', null],
-    ...(['top', 'bottom', 'left', 'right'] as const).map((pos): MenuItem => [
-      (view.switchPos === pos ? '✓ ' : '\u2003 ') + { top: 'Arriba', bottom: 'Abajo', left: 'Izquierda', right: 'Derecha' }[pos],
-      () => {
+    { label: 'Colocar la barra de ventanas', header: true },
+    ...(['top', 'bottom', 'left', 'right'] as const).map((pos): MenuItem => ({
+      label: { top: 'Arriba', bottom: 'Abajo', left: 'Izquierda', right: 'Derecha' }[pos],
+      radio: true, checked: view.switchPos === pos, group: 'Colocar la barra de ventanas',
+      run: () => {
         view.switchPos = pos;
         applyView();
       },
-    ]),
-  ]);
+    })),
+  ], menuFrom(e));
 });
 $('statusbar').addEventListener('contextmenu', (e) => {
   e.preventDefault();
   showMenu(e.clientX, e.clientY, [
-    ['Colocar la barra de estado', null],
-    ...(['top', 'bottom'] as const).map((pos): MenuItem => [
-      (view.statusPos === pos ? '✓ ' : '\u2003 ') + { top: 'Arriba', bottom: 'Abajo' }[pos],
-      () => {
+    { label: 'Colocar la barra de estado', header: true },
+    ...(['top', 'bottom'] as const).map((pos): MenuItem => ({
+      label: { top: 'Arriba', bottom: 'Abajo' }[pos],
+      radio: true, checked: view.statusPos === pos, group: 'Colocar la barra de estado',
+      run: () => {
         view.statusPos = pos;
         applyView();
       },
-    ]),
+    })),
     ['Ocultar', () => {
       view.statusbar = false;
       applyView();
     }],
-  ]);
+  ], menuFrom(e));
 });
 
 // ----------------------------------------------------- barra de estado y título

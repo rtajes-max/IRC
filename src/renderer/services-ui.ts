@@ -5,7 +5,7 @@ import {
 } from '../core/services';
 import { askFields } from './dialogs';
 import { $, el } from './dom';
-import type { MenuItem } from './menu';
+import { type MenuItem, literal } from './menu-model';
 import { sessions, st } from './state';
 
 /** Nombre con el que se guarda la personalización: el de la red tal como la tienes guardada. */
@@ -67,7 +67,7 @@ export function serviceItems(
   };
   const items = build(parseServiceMenu(p[which]));
   if (items.length) items.push(null);
-  items.push([`Personalizar los servicios de ${networkName(sid)}…`, () => openServicesEditor(sid)]);
+  items.push([`Personalizar los servicios de ${literal(networkName(sid))}…`, () => openServicesEditor(sid)]);
   return items;
 }
 
