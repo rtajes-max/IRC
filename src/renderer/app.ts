@@ -8,16 +8,20 @@ import { appendFormatted, fmtSize, nickColor, splitRelay } from './format';
 import { MenuItem, MenuOptions, hideMenu, inMenu, literal, menuFrom, showMenu } from './menu';
 import { syncDialog } from './script-dialogs';
 import { openServers } from './servers';
-import { chanCentralEvent, openChanCentral, rememberTopic } from './chancentral';
-import { openServicesEditor, profileFor, serviceBot, serviceCommand, serviceItems, servicesLabel } from './services-ui';
+import { chanCentralEvent, openChanCentral, rememberTopic, topicHistory } from './chancentral';
+import { openServicesEditor, profileFor, serviceBot, serviceCommand, serviceItems } from './services-ui';
 import { NickTarget, canModerate, nickMenuItems, nickMenuLabel, prefixName } from './nickmenu';
 import {
   AskField, askFields, askJoin, chanListError, chanListProgress, chanLists, confirmAsk, dialog, editNetwork, listSid, loadScripts, msSinceDialogClose,
-  openChanList, openFkeys, openIgnore, rememberChannel, renderChanList, renderDcc,
+  openAway, openChanList, openDcc, openFkeys, openIgnore, openLogs, openPanel, openScripts, rememberChannel, renderChanList, renderDcc,
 } from './dialogs';
 import { COLOR_NAMES, HistoryCursor, formatCode, historyStep, inputIgnores, shouldComplete, withMention } from './logic';
 import { fold } from './menu-model';
 import { BarContext, BarMenu, barMenu } from './menubar';
+import {
+  FORMAT_ITEMS, WinMenuContext, awayMenuItems, connectionMenuItems, inputMenuItems, logMenuItems, statusbarMenuItems, switchbarMenuItems,
+  tabMenuItems, toolbarMenuItems, topicMenuItems, windowMenuText, windowsMenuItems,
+} from './winmenu';
 import { SHORTCUTS, findShortcut, isAltGr, nextWithActivity, zoomStep } from './shortcuts';
 import {
   BufferState, LOCAL, MAX_LINES, SessionState, STATUS, activeBuffer, dccs, ensureSession, getBuffer, isActive, newBuffer, send, sessions, st,
@@ -147,7 +151,6 @@ function rememberWin(w: Win): void {
 
 function setMaxed(on: boolean): void {
   desktop.classList.toggle('maxed', on);
-  $('btn-max').classList.toggle('on', on);
   saveGeo();
   for (const w of wins.values()) w.log.scrollTop = w.log.scrollHeight;
 }
@@ -223,12 +226,19 @@ function ensureWin(sid: string, b: BufferState): Win {
   const body = el('div', 'win-body');
   const wlog = el('div', 'log');
   wlog.setAttribute('role', 'log');
+  // Enfocable (F6, Tab): con el teclado se recorre con las flechas y Mayús+F10 abre su menú.
+  wlog.tabIndex = 0;
+  wlog.setAttribute('aria-label', `Conversación de ${b.type === 'status' ? (sid === LOCAL ? 'la consola' : sessions.get(sid)?.info.name ?? '') : b.name}`);
   const nicks = el('aside', 'nicks');
   nicks.setAttribute('aria-label', 'Usuarios del canal');
   body.append(wlog, nicks);
   const typing = el('div', 'typing');
   const form = el('form', 'input-form');
-  const mynick = el('span', 'my-nick');
+  // Tu nick junto a la caja: pulsarlo cambia de nick.
+  const mynick = el('button', 'my-nick');
+  mynick.type = 'button';
+  mynick.title = 'Cambiar de nick';
+  mynick.addEventListener('click', () => nickDialog(sid, b.name));
   const winput = el('textarea', 'input');
   winput.rows = 1;
   winput.placeholder = 'Mensaje o /comando';
@@ -269,10 +279,10 @@ function ensureWin(sid: string, b: BufferState): Win {
     rememberWin(w); // también recoge los cambios de tamaño hechos con el tirador
   });
   bar.addEventListener('dblclick', (e) => {
-    if (!(e.target as HTMLElement).closest('button')) setMaxed(!desktop.classList.contains('maxed'));
+    if (!(e.target as HTMLElement).closest('button, .win-topic')) setMaxed(!desktop.classList.contains('maxed'));
   });
   bar.addEventListener('pointerdown', (e) => {
-    if ((e.target as HTMLElement).closest('button') || desktop.classList.contains('maxed')) return;
+    if ((e.target as HTMLElement).closest('button, .win-topic[tabindex]') || desktop.classList.contains('maxed')) return;
     const dx = e.clientX - root.offsetLeft;
     const dy = e.clientY - root.offsetTop;
     const move = (m: PointerEvent) => {
@@ -287,27 +297,31 @@ function ensureWin(sid: string, b: BufferState): Win {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   });
-  // Clic derecho en la conversación: copiar y pegar a mano; el resto, agrupado en el menú de la ventana.
+  // Clic derecho (o Mayús+F10) en la conversación: Copiar y Pegar arriba; lo de la ventana, en su submenú padre.
   wlog.addEventListener('contextmenu', async (e) => {
     const t = e.target as HTMLElement;
     if (t.closest('.nick') && !window.getSelection()?.toString()) return; // el nick tiene su propio menú
     e.preventDefault();
     const { clientX, clientY } = e;
-    const opts = menuFrom(e);
+    const opts = menuFrom(e, { label: 'Conversación' });
     const selection = window.getSelection()?.toString() ?? '';
     const link = t.closest('a') as HTMLAnchorElement | null;
     const row = t.closest('.row') as HTMLElement | null;
-    const copyText = (text: string) => () => window.onda.invoke('clipboard:write', text);
-    const items: MenuItem[] = [];
-    if (selection) items.push(['Copiar', () => window.onda.invoke('edit', 'copy')]);
-    if (row?.dataset.plain) items.push(['Copiar esta línea', copyText(row.dataset.plain)]);
-    items.push(['Pegar', () => {
-      winput.focus();
-      void window.onda.invoke('edit', 'paste');
-    }]);
-    if (link) items.push(null, ['Copiar enlace', copyText(link.href)], ['Abrir enlace', () => window.open(link.href, '_blank', 'noopener')]);
     const cur = getBuffer(sid, b.name) ?? b;
-    items.push(null, [windowMenuLabel(sid, cur), windowActions(sid, cur)]);
+    const who = row?.dataset.nick;
+    const run = (id: string) => {
+      switch (id) {
+        case 'copySel': return copyText(selection, 'Copiada la selección');
+        case 'copyLine': return copyText(row?.dataset.plain ?? '', 'Copiada la línea');
+        case 'paste':
+          winput.focus();
+          return void window.onda.invoke('edit', 'paste');
+        case 'openLink': return link && window.open(link.href, '_blank', 'noopener');
+        case 'copyLink': return link && copyText(link.href, 'Copiado el enlace');
+        case 'mention': return who && mention(w, who);
+      }
+    };
+    const items = logMenuItems({ run, win: winContext(sid, cur), selection: !!selection, line: !!row?.dataset.plain, link: !!link, mention: who });
     // Popups de los scripts para canal, privado o estado
     const extra = await scriptItems();
     if (extra.length) items.push(null, ...extra);
@@ -322,12 +336,26 @@ function ensureWin(sid: string, b: BufferState): Win {
     window.getSelection()?.removeAllRanges();
     openChanCentral(sid, b.name);
   });
-  topic.addEventListener('contextmenu', (e) => {
-    const text = stripFormatting(getBuffer(sid, b.name)?.topic ?? '');
-    if (!text) return;
-    e.preventDefault();
-    showMenu(e.clientX, e.clientY, [['Copiar el tema', () => window.onda.invoke('clipboard:write', text)]], menuFrom(e));
-  });
+  // Tema de la cabecera (en un canal): enfocable; doble clic o Intro lo cambian; clic derecho o Mayús+F10, su menú.
+  if (b.type === 'channel') {
+    topic.tabIndex = 0;
+    topic.setAttribute('role', 'button');
+    topic.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      void editTopic(sid, b.name);
+    });
+    topic.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        void editTopic(sid, b.name);
+      }
+    });
+    topic.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void topicMenu(sid, b.name, e.clientX, e.clientY, menuFrom(e, { opener: topic, label: `Tema de ${b.name}` }));
+    });
+  }
   attachInput(w);
   renderHeader(w);
   renderLog(w);
@@ -344,69 +372,131 @@ function removeWin(sid: string, buffer: string): void {
 
 // --------------------------------------------------------------- dibujado
 
+/** Nombre accesible de una pestaña: «#noia, 3 sin leer, te han mencionado». */
+function tabName(sid: string, b: BufferState): string {
+  const name = windowTitle(sid, b);
+  const parts = [b.type === 'status' && sid !== LOCAL ? `${name}, ${stateLabel(sessions.get(sid)?.info.state ?? 'disconnected')}` : name];
+  if (b.unread) parts.push(`${b.unread} sin leer`);
+  if (b.highlight) parts.push('te han mencionado');
+  if (winOf(sid, b.name)?.root.classList.contains('min')) parts.push('minimizada');
+  return parts.join(', ');
+}
+
+/** Menú de una pestaña (barra de ventanas o árbol), anclado a ella sin taparla. */
+function tabMenu(e: MouseEvent, sid: string, b: BufferState, btn: HTMLElement, side: 'below' | 'left' | 'right'): void {
+  e.preventDefault();
+  const anchor = btn.getBoundingClientRect();
+  const opts = menuFrom(e, { label: windowMenuText(winContext(sid, b)), opener: btn });
+  showMenu(e.clientX, e.clientY, tabMenuItems(winContext(sid, b)), e.button === 2 ? opts : { ...opts, anchor, side });
+}
+
+/** Si el foco estaba en una pestaña de `box`, su id (para devolvérselo tras repintar). */
+const focusedTab = (box: HTMLElement) => (box.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.win : undefined);
+/** Pestaña de `box` con ese id (los ids llevan un carácter nulo: no sirven en un selector). */
+const tabById = (box: HTMLElement, id: string | undefined) => [...box.querySelectorAll<HTMLElement>('[data-win]')].find((x) => x.dataset.win === id);
+
 function renderTree(): void {
   const tree = $('tree');
+  const had = focusedTab(tree);
   tree.replaceChildren();
   for (const s of sessions.values()) {
     const net = el('div', 'net');
-    const order: BufferType[] = ['status', 'channel', 'query', 'dcc', 'custom'];
-    const list = [...s.buffers.values()].sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || a.name.localeCompare(b.name));
+    const list = [...s.buffers.values()].sort((a, b) => TYPE_ORDER.indexOf(a.type) - TYPE_ORDER.indexOf(b.type) || a.name.localeCompare(b.name));
     for (const b of list) {
       const row = el('button', 'item' + (b.type === 'status' ? ' net-row' : ''));
       row.type = 'button';
+      row.dataset.win = winId(s.info.sid, b.name);
       if (isActive(s.info.sid, b.name)) row.classList.add('active');
       if (b.unread) row.classList.add('unread');
       if (b.type === 'status') row.append(el('span', 'dot ' + s.info.state));
       row.append(el('span', 'label', b.type === 'status' ? s.info.name : b.name));
-      if (b.unread) row.append(el('span', 'badge' + (b.highlight ? ' hl' : ''), String(Math.min(b.unread, 999))));
+      if (b.unread) {
+        const badge = el('span', 'badge' + (b.highlight ? ' hl' : ''), String(Math.min(b.unread, 999)));
+        badge.setAttribute('aria-hidden', 'true');
+        row.append(badge);
+      }
       const x = closeX(s.info.sid, b);
       if (x) row.append(x);
+      row.setAttribute('aria-label', tabName(s.info.sid, b));
+      if (isActive(s.info.sid, b.name)) row.setAttribute('aria-current', 'true');
       row.title = b.type === 'status' ? `${s.info.name} (${stateLabel(s.info.state)})` : b.name;
       row.addEventListener('click', () => activate(s.info.sid, b.name));
-      row.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        showMenu(e.clientX, e.clientY, windowActions(s.info.sid, b), menuFrom(e, { label: windowLabelText(s.info.sid, b) }));
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Delete' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+          e.preventDefault();
+          void closeTab(s.info.sid, b);
+        }
       });
+      row.addEventListener('contextmenu', (e) => tabMenu(e, s.info.sid, b, row, 'right'));
       net.append(row);
     }
     tree.append(net);
   }
+  // El foco sigue en la misma pestaña o, si se ha cerrado, en la activa.
+  if (had) (tabById(tree, had) ?? tree.querySelector<HTMLElement>('.item.active'))?.focus({ preventScroll: true });
   renderSwitchbar();
 }
 
-/** Barra de ventanas: un botón por ventana abierta, como en los clientes IRC clásicos. */
+/**
+ * Barra de ventanas: una pestaña por ventana abierta (role=tablist). Una sola parada de Tab (la activa);
+ * ←/→ (↑/↓ en vertical), Inicio y Fin cambian de ventana sin salir de la barra; Supr la cierra.
+ */
 function renderSwitchbar(): void {
   const bar = $('switchbar');
+  const had = focusedTab(bar);
   bar.replaceChildren();
-  const order: BufferType[] = ['status', 'channel', 'query', 'dcc', 'custom'];
-  for (const s of sessions.values()) {
-    const list = [...s.buffers.values()].sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || a.name.localeCompare(b.name));
-    for (const b of list) {
-      const btn = el('button', 'sw');
-      btn.append(el('span', 'sw-label', b.type === 'status' ? s.info.name : b.name));
-      const x = closeX(s.info.sid, b);
-      if (x) btn.append(x);
-      btn.type = 'button';
-      btn.setAttribute('role', 'tab');
-      const on = isActive(s.info.sid, b.name);
-      btn.setAttribute('aria-selected', String(on));
-      if (on) btn.classList.add('active');
-      if (b.highlight) btn.classList.add('hl');
-      else if (b.unread) btn.classList.add('unread');
-      if (b.type === 'status') btn.classList.add('status');
-      btn.title = b.unread ? `${b.name === STATUS ? s.info.name : b.name} (${b.unread} sin leer)` : b.type === 'status' ? s.info.name : b.name;
-      if (winOf(s.info.sid, b.name)?.root.classList.contains('min')) btn.classList.add('minimized');
-      btn.addEventListener('click', () => activate(s.info.sid, b.name));
-      btn.addEventListener('auxclick', (e) => {
-        if (e.button === 1) closeTab(s.info.sid, b);
-      });
-      btn.addEventListener('contextmenu', (e) => {
+  const vertical = () => view.switchPos === 'left' || view.switchPos === 'right';
+  const side = () => (view.switchPos === 'left' ? 'right' : view.switchPos === 'right' ? 'left' : 'below');
+  for (const { sid, b } of orderedWindows()) {
+    const s = sessions.get(sid)!;
+    const btn = el('button', 'sw');
+    btn.dataset.win = winId(sid, b.name);
+    btn.append(el('span', 'sw-label', b.type === 'status' ? s.info.name : b.name));
+    const x = closeX(sid, b);
+    if (x) btn.append(x);
+    btn.type = 'button';
+    btn.setAttribute('role', 'tab');
+    const on = isActive(sid, b.name);
+    btn.setAttribute('aria-selected', String(on));
+    btn.tabIndex = on ? 0 : -1;
+    btn.setAttribute('aria-label', tabName(sid, b));
+    if (on) btn.classList.add('active');
+    if (b.highlight) btn.classList.add('hl');
+    else if (b.unread) btn.classList.add('unread');
+    if (b.type === 'status') btn.classList.add('status');
+    btn.title = b.unread ? `${b.name === STATUS ? s.info.name : b.name} (${b.unread} sin leer)` : b.type === 'status' ? s.info.name : b.name;
+    if (winOf(sid, b.name)?.root.classList.contains('min')) btn.classList.add('minimized');
+    btn.addEventListener('click', () => activate(sid, b.name));
+    btn.addEventListener('auxclick', (e) => {
+      if (e.button === 1) void closeTab(sid, b);
+    });
+    btn.addEventListener('contextmenu', (e) => tabMenu(e, sid, b, btn, side()));
+    btn.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      const tabs = [...bar.querySelectorAll<HTMLElement>('.sw')];
+      const i = tabs.indexOf(btn);
+      const next = vertical() ? 'ArrowDown' : 'ArrowRight';
+      const prev = vertical() ? 'ArrowUp' : 'ArrowLeft';
+      let to = -1;
+      if (e.key === next) to = (i + 1) % tabs.length;
+      else if (e.key === prev) to = (i - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') to = 0;
+      else if (e.key === 'End') to = tabs.length - 1;
+      else if (e.key === 'Delete' && !e.shiftKey) {
         e.preventDefault();
-        showMenu(e.clientX, e.clientY, windowActions(s.info.sid, b), menuFrom(e, { label: windowLabelText(s.info.sid, b) }));
-      });
-      bar.append(btn);
-    }
+        void closeTab(sid, b);
+        return;
+      }
+      if (to < 0) return;
+      e.preventDefault();
+      const id = tabs[to].dataset.win;
+      const target = orderedWindows().find((x) => winId(x.sid, x.b.name) === id);
+      if (target) activate(target.sid, target.b.name, false); // la ventana cambia; el foco se queda en la barra
+      tabById(bar, id)?.focus();
+    });
+    bar.append(btn);
   }
+  if (had) (tabById(bar, had) ?? bar.querySelector<HTMLElement>('.sw.active'))?.focus({ preventScroll: true });
 }
 
 function stateLabel(st: SessionInfo['state']): string {
@@ -425,6 +515,14 @@ function renderHeader(w: Win | undefined = winOf(st.active.sid, st.active.buffer
   if (b.type === 'status') w.topic.textContent = s.info.sid === LOCAL ? 'Consola' : stateLabel(s.info.state);
   else appendFormatted(w.topic, b.topic);
   w.topic.title = stripFormatting(b.topic);
+  if (b.type === 'channel') {
+    const plain = stripFormatting(b.topic).trim();
+    w.topic.title = `${plain ? plain + '\n' : ''}Doble clic o Intro: cambiar el tema · clic derecho: más`;
+    w.topic.setAttribute('aria-label', plain ? `Tema de ${b.name}: ${plain}` : `${b.name} no tiene tema`);
+    w.topic.setAttribute('aria-description', 'Intro para cambiarlo, Mayús+F10 para más opciones');
+    if (!plain) w.topic.textContent = 'Sin tema · doble clic para ponerlo';
+    w.topic.classList.toggle('empty', !plain);
+  }
   w.mynick.textContent = s.info.sid === LOCAL ? st.settings.nick : s.info.nick;
 }
 
@@ -739,25 +837,29 @@ async function nickMenu(x: number, y: number, who: string | string[], sid = st.a
       case 'whoisFull': return here(`/whois ${one} ${one}`);
       case 'whowas': return here(`/whowas ${one}`);
       case 'mention': return mention(winOf(sid, buffer), one);
-      case 'copy': return void window.onda.invoke('clipboard:write', list.join(' '));
-      case 'ignore': {
-        // Casilla: si ya están todos ignorados, se deja de ignorarlos; si no, se ignora a los que falten.
-        const all = list.every(isIgnored);
-        for (const n of list) if (all || !isIgnored(n)) here(`/${all ? 'unignore' : 'ignore'} ${n}`);
-        return;
-      }
-      case 'notify': return here(`/notify ${isNotified(one) ? '-r ' : ''}${one}`);
+      case 'copy': return copyText(list.join(' '), list.length === 1 ? `Copiado el nick ${one}` : `Copiados ${list.length} nicks`);
+      case 'ignore': return toggleIgnore(sid, buffer, list);
+      case 'notify': return toggleNotify(sid, buffer, one);
       case 'op': case 'deop': case 'voice': case 'devoice': case 'halfop': case 'dehalfop':
+        if (list.length > 1) announce(`Pedido al servidor: ${MODE_WORDS[id]} a ${spokenList(list)}`);
         return here(`/${id} ${chan} ${list.join(' ')}`);
-      case 'kick':
+      case 'kick': {
+        const done = (r = '') => {
+          if (list.length > 1) announce(`Pedido al servidor: expulsar a ${spokenList(list)}`);
+          here(`/kick ${chan} ${many}${r.trim() ? ` ${r.trim()}` : ''}`);
+        };
         // Mayús+clic: sin preguntar, con el motivo de Ajustes.
-        if (e?.shiftKey) return here(`/kick ${chan} ${many}`);
-        return ask(`Expulsar a ${who2} de ${chan}`, [{ label: 'Motivo', value: kickReason, placeholder: 'sin motivo' }], 'Expulsar',
-          ([r]) => here(`/kick ${chan} ${many}${r?.trim() ? ` ${r.trim()}` : ''}`));
-      case 'kickban':
-        if (e?.shiftKey) return here(`/kb ${chan} ${many}`);
-        return ask(`Vetar y expulsar a ${who2} de ${chan}`, [{ label: 'Motivo', value: kickReason || 'Vetado' }], 'Vetar y expulsar',
-          ([r]) => here(`/kb ${chan} ${many}${r?.trim() ? ` ${r.trim()}` : ''}`));
+        if (e?.shiftKey) return done();
+        return ask(`Expulsar a ${who2} de ${chan}`, [{ label: 'Motivo', value: kickReason, placeholder: 'sin motivo' }], 'Expulsar', ([r]) => done(r));
+      }
+      case 'kickban': {
+        const done = (r = '') => {
+          if (list.length > 1) announce(`Pedido al servidor: vetar y expulsar a ${spokenList(list)}`);
+          here(`/kb ${chan} ${many}${r.trim() ? ` ${r.trim()}` : ''}`);
+        };
+        if (e?.shiftKey) return done();
+        return ask(`Vetar y expulsar a ${who2} de ${chan}`, [{ label: 'Motivo', value: kickReason || 'Vetado' }], 'Vetar y expulsar', ([r]) => done(r));
+      }
       case 'kickBare': return here(`/quote KICK ${chan} ${one}`);
       case 'banHost': return here(`/ban ${chan} ${info?.masks[2] ?? `${one}!*@*`}`);
       case 'banNick': return here(`/ban ${chan} ${one}!*@*`);
@@ -801,14 +903,59 @@ async function nickMenu(x: number, y: number, who: string | string[], sid = st.a
     ircop: /[oO]/.test(s?.info.umodes ?? ''),
     askOp: askOp?.bot,
     services: chan && userBot && profileFor(sid).user.trim() && !isMe
-      ? { bot: userBot, items: () => serviceItems(sid, 'user', { chan, nick }, (c) => runIn(sid, buffer, c), { customize: false }) }
+      ? { bot: userBot, items: () => serviceItems(sid, 'user', { chan, nick }, (c) => runIn(sid, buffer, c)) }
       : undefined,
     account: isMe && s?.info.state === 'connected' && accountBot && profileFor(sid).server.trim()
-      ? { bot: accountBot, items: () => serviceItems(sid, 'server', {}, (c) => runIn(sid, STATUS, c), { customize: false }) }
+      ? { bot: accountBot, items: () => serviceItems(sid, 'server', {}, (c) => runIn(sid, STATUS, c)) }
       : undefined,
     scripts: extra,
   };
   showMenu(x, y, nickMenuItems(ctx), { label: nickMenuLabel(ctx), ...opts });
+}
+
+// ------------------------------------------------- avisos (región role=status de la barra de estado)
+
+let liveTimer = 0;
+/** Anuncia algo al lector de pantalla (y lo muestra un rato en la barra de estado): copiar, ignorar, op en bloque… */
+function announce(text: string): void {
+  const live = $('sb-live');
+  window.clearTimeout(liveTimer);
+  live.textContent = '';
+  // Vaciar y volver a escribir: así se anuncia aunque el texto se repita.
+  window.setTimeout(() => {
+    live.textContent = text;
+    liveTimer = window.setTimeout(() => (live.textContent = ''), 8000);
+  }, 50);
+}
+
+function copyText(text: string, said: string): void {
+  if (!text) return;
+  void window.onda.invoke('clipboard:write', text).then(() => announce(said));
+}
+
+const MODE_WORDS: Record<string, string> = {
+  op: 'dar op', deop: 'quitar op', voice: 'dar voz', devoice: 'quitar voz', halfop: 'dar media op', dehalfop: 'quitar media op',
+};
+
+/** «ana, luis y pepe». */
+function spokenList(list: string[]): string {
+  return list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} y ${list[list.length - 1]}`;
+}
+
+/** Ignorar (casilla): si ya están todos ignorados, se deja de ignorarlos; si no, se ignora a los que falten. */
+function toggleIgnore(sid: string, buffer: string, list: string[]): void {
+  const all = list.every(isIgnored);
+  for (const n of list) if (all || !isIgnored(n)) runIn(sid, buffer, `/${all ? 'unignore' : 'ignore'} ${n}`);
+  const who = list.length === 1 ? list[0] : `los ${list.length}`;
+  announce(all
+    ? `Ya no ignoras a ${who}.`
+    : `Has ignorado a ${who}. Para deshacerlo, desmarca «Ignorar» en ${list.length === 1 ? 'su' : 'el'} menú.`);
+}
+
+function toggleNotify(sid: string, buffer: string, nick: string): void {
+  const on = isNotified(nick);
+  runIn(sid, buffer, `/notify ${on ? '-r ' : ''}${nick}`);
+  announce(on ? `Ya no te aviso de ${nick}.` : `Te avisaré cuando ${nick} entre o salga.`);
 }
 
 // ------------------------------------------------- menús de las ventanas
@@ -821,111 +968,158 @@ function closeLabel(b: BufferState): string {
 }
 
 /** Cierra una pestaña: sale del canal, cierra el privado o, en la de un servidor, desconecta (tras confirmarlo). */
-function closeTab(sid: string, b: BufferState): void {
+async function closeTab(sid: string, b: BufferState): Promise<void> {
   if (!closable(sid, b)) return;
   const s = sessions.get(sid);
-  if (b.type === 'status' && s && s.info.state !== 'disconnected' && !window.confirm(`¿Desconectar de ${s.info.name} y cerrar sus ventanas?`)) return;
+  if (b.type === 'status' && s && s.info.state !== 'disconnected') {
+    const chans = [...s.buffers.values()].filter((x) => x.type === 'channel').length;
+    const ok = await confirmAsk(`Desconectar de ${netName(s)}`, `${chans ? `Saldrás de ${chans === 1 ? 'un canal' : `${chans} canales`} y se` : 'Se'} cerrarán todas sus ventanas.`, 'Desconectar y cerrar');
+    if (!ok) return;
+  }
   void window.onda.invoke('closeBuffer', sid, b.name);
 }
 
-/** La × de las pestañas del árbol y de la barra de ventanas. */
+/** La × de las pestañas del árbol y de la barra de ventanas (con el teclado: Supr o su menú). */
 function closeX(sid: string, b: BufferState): HTMLElement | null {
   if (!closable(sid, b)) return null;
   const x = el('span', 'tab-x', '×');
   x.title = closeLabel(b);
-  x.setAttribute('aria-hidden', 'true'); // fuera del nombre de la pestaña; con teclado se cierra desde su menú
+  x.setAttribute('aria-hidden', 'true');
   x.addEventListener('click', (e) => {
     e.stopPropagation();
-    closeTab(sid, b);
+    void closeTab(sid, b);
   });
   x.addEventListener('pointerdown', (e) => e.stopPropagation());
   return x;
 }
 
-/** Nombre de la ventana para el menú, sin letras de acceso (como texto). */
-function windowLabelText(sid: string, b: BufferState): string {
-  if (b.type === 'channel') return `Canal ${b.name}`;
-  if (b.type === 'query') return `Privado con ${b.name}`;
-  if (b.type === 'status' && sid !== LOCAL) return `Servidor ${sessions.get(sid)?.info.name ?? ''}`;
-  return 'Ventana';
-}
-
-/** Etiqueta del submenú de la ventana: el nombre del canal o de la red puede llevar «&». */
-function windowMenuLabel(sid: string, b: BufferState): string {
-  return literal(windowLabelText(sid, b));
-}
-
-/** Acciones sobre una ventana: las del canal, privado o servidor, y las comunes de la ventana. */
-function windowActions(sid: string, b: BufferState): MenuItem[] {
-  const here = (text: string) => () => runIn(sid, b.name, text);
+/** Estado de una ventana para sus menús (winmenu.ts): el submenú de la ventana, el de su pestaña… */
+function winContext(sid: string, b: BufferState): WinMenuContext {
   const s = sessions.get(sid);
-  const wlog = () => winOf(sid, b.name)?.log;
-  const items: MenuItem[] = [];
-  if (b.type === 'channel') {
-    items.push(
-      ['Modos y tema…', () => openChanCentral(sid, b.name)],
-      [servicesLabel(sid, 'channel'), serviceItems(sid, 'channel', { chan: b.name }, (c) => runIn(sid, b.name, c))],
-      ['Entradas y salidas', joinPartItems(sid, b.name)],
-      ['Ver quién hay (/names)', here(`/names ${b.name}`)],
-      ['Volver a entrar', here(`/cycle ${b.name}`)],
-      null,
-    );
-  } else if (b.type === 'query') {
-    items.push(
-      ['Información (whois)', here(`/whois ${b.name}`)],
-      ['CTCP', [
-        ['Ping (lag)', here(`/ctcp ${b.name} PING ${Date.now()}`)],
-        ['Versión del cliente', here(`/ctcp ${b.name} VERSION`)],
-        ['Hora', here(`/ctcp ${b.name} TIME`)],
-      ]],
-      ['DCC', [
-        ['Enviar archivo…', () => window.onda.invoke('dcc:send', sid, b.name)],
-        ['Chat directo', () => window.onda.invoke('dcc:chat', sid, b.name)],
-      ]],
-      [isIgnored(b.name) ? 'Dejar de ignorar' : 'Ignorar', here(`/${isIgnored(b.name) ? 'unignore' : 'ignore'} ${b.name}`)],
-      [servicesLabel(sid, 'user'), serviceItems(sid, 'user', { nick: b.name }, (c) => runIn(sid, b.name, c))],
-      null,
-    );
-  } else if (b.type === 'status' && sid !== LOCAL && s) {
-    const on = s.info.state === 'connected';
-    items.push(
-      ...(on ? ([
-        ['Lista de canales…', here('/list')],
-        ['Mensaje del día (MOTD)', here('/motd')],
-        ['Entrar en un canal…', () => askJoin(sid, b.name)],
-      ] as MenuItem[]) : []),
-      ...(on ? ([[servicesLabel(sid, 'server'), serviceItems(sid, 'server', {}, (c) => runIn(sid, b.name, c))]] as MenuItem[]) : []),
-      ['Servidores…', () => openServers()],
-      [on ? 'Desconectar' : 'Reconectar', here(on ? '/disconnect' : '/reconnect')],
-      null,
-    );
+  const kind: WinMenuContext['kind'] = sid === LOCAL && b.type === 'status' ? 'console' : b.type;
+  const net = s && sid !== LOCAL ? netName(s) : undefined;
+  const connected = s?.info.state === 'connected';
+  const me = key(s?.info.nick ?? '');
+  const ctx: WinMenuContext = {
+    run: winRun(sid, b),
+    kind,
+    name: b.type === 'status' ? (sid === LOCAL ? 'Consola' : net ?? b.name) : b.name,
+    network: net,
+    unread: b.unread,
+    others: s ? [...s.buffers.values()].filter((x) => x !== b && x.type !== 'status').length : 0,
+  };
+  if (kind === 'channel') {
+    const chanBot = serviceBot(sid, 'channel');
+    ctx.chan = {
+      joinParts: st.settings.joinPartsByChannel?.[chanKey(sid, b.name)] ?? null,
+      lastBan: b.lastBan,
+      op: canModerate(b.nicks.find((n) => key(n.nick) === me)?.prefix ?? ''),
+      services: connected && chanBot && profileFor(sid).channel.trim()
+        ? { bot: chanBot, items: () => serviceItems(sid, 'channel', { chan: b.name }, (c) => runIn(sid, b.name, c)) }
+        : undefined,
+    };
+  } else if (kind === 'query') {
+    const bot = serviceBot(sid, 'query');
+    ctx.query = {
+      ignored: isIgnored(b.name),
+      notify: isNotified(b.name),
+      services: connected && bot && profileFor(sid).user.trim()
+        ? { bot, items: () => serviceItems(sid, 'user', { nick: b.name }, (c) => runIn(sid, b.name, c)) }
+        : undefined,
+    };
+  } else if (kind === 'status' && s) {
+    const bot = serviceBot(sid, 'server');
+    ctx.status = {
+      state: s.info.state === 'local' ? 'disconnected' : s.info.state,
+      account: connected && bot && profileFor(sid).server.trim()
+        ? { bot, items: () => serviceItems(sid, 'server', {}, (c) => runIn(sid, STATUS, c)) }
+        : undefined,
+    };
   }
-  items.push(
-    ['Copiar toda la conversación', () => {
-      const text = [...(wlog()?.querySelectorAll<HTMLElement>('.row') ?? [])].map((r) => r.dataset.plain ?? '').filter(Boolean).join('\n');
-      void window.onda.invoke('clipboard:write', text);
-    }],
-    ['Seleccionar todo', () => {
-      const log = wlog();
-      if (!log) return;
-      const range = document.createRange();
-      range.selectNodeContents(log);
-      const sel = window.getSelection();
-      sel?.removeAllRanges();
-      sel?.addRange(range);
-    }],
-    ['Buscar…', () => {
-      activate(sid, b.name);
-      $('btn-find').click();
-    }],
-    ['Limpiar la ventana', here('/clear')],
-  );
-  if (closable(sid, b)) items.push(null, [closeLabel(b), () => closeTab(sid, b)]);
-  return items;
+  return ctx;
 }
 
-function ask(title: string, fields: AskField[], then: (v: string[]) => void): () => void {
-  return () => void askFields(title, fields).then((v) => v && then(v));
+/** Ejecuta una acción del menú de una ventana sobre esa ventana (no necesariamente la activa). */
+function winRun(sid: string, b: BufferState): WinMenuContext['run'] {
+  const here = (text: string) => runIn(sid, b.name, text);
+  const s = () => sessions.get(sid);
+  return (id, arg) => {
+    switch (id) {
+      // canal
+      case 'chanCentral': return void openChanCentral(sid, b.name);
+      case 'topic': return void editTopic(sid, b.name);
+      case 'banList': return void openBanList(sid, b.name);
+      case 'unbanLast': return here(`/ub ${b.name}`);
+      case 'invite': return inviteDialog(sid, b.name);
+      case 'chanJoinParts':
+        setChannelJoinParts(sid, b.name, (arg || null) as JoinPartMode | null);
+        return renderLog(winOf(sid, b.name));
+      case 'cycle': return here(`/cycle ${b.name}`);
+      // privado
+      case 'whois': return here(`/whois ${b.name}`);
+      case 'ignore': return toggleIgnore(sid, b.name, [b.name]);
+      case 'notify': return toggleNotify(sid, b.name, b.name);
+      case 'inviteTo': return inviteToDialog(sid, b.name);
+      case 'dccSend': return void window.onda.invoke('dcc:send', sid, b.name);
+      case 'dccChat': return void window.onda.invoke('dcc:chat', sid, b.name);
+      case 'ctcp': return here(`/ctcp ${b.name} ${arg}`);
+      // servidor
+      case 'join': return void askJoin(sid, b.name);
+      case 'chanList':
+        activate(sid, b.name, false);
+        return runAction('chanList');
+      case 'motd': return here('/motd');
+      case 'reconnect': case 'connect': return runIn(sid, STATUS, '/reconnect');
+      case 'disconnect': return void disconnectNet(s());
+      // comunes
+      case 'find':
+        activate(sid, b.name, false);
+        return openFind();
+      case 'copyAll': {
+        const rows = [...(winOf(sid, b.name)?.log.querySelectorAll<HTMLElement>('.row') ?? [])].map((r) => r.dataset.plain ?? '').filter(Boolean);
+        return copyText(rows.join('\n'), `Copiada la conversación (${rows.length} ${rows.length === 1 ? 'línea' : 'líneas'})`);
+      }
+      case 'clear': return here('/clear');
+      case 'markRead':
+        b.unread = 0;
+        b.highlight = false;
+        return renderTree();
+      case 'closeOthers': return void closeOthers(sid, b);
+      case 'close': return void closeTab(sid, b);
+    }
+  };
+}
+
+/** «Cerrar las demás pestañas de X»: sale de los otros canales y cierra los otros privados de esa red (pregunta antes). */
+async function closeOthers(sid: string, keep: BufferState): Promise<void> {
+  const s = sessions.get(sid);
+  if (!s) return;
+  const rest = [...s.buffers.values()].filter((x) => x !== keep && x.type !== 'status');
+  if (!rest.length) return;
+  const chans = rest.filter((x) => x.type === 'channel').length;
+  const others = rest.length - chans;
+  const what = [chans && `saldrás de ${chans === 1 ? 'un canal' : `${chans} canales`}`, others && `cerrarás ${others === 1 ? 'una ventana' : `${others} ventanas`}`].filter(Boolean).join(' y ');
+  if (!(await confirmAsk(`Cerrar las demás pestañas de ${netName(s)}`, `En ${netName(s)} ${what}.`, 'Cerrar'))) return;
+  for (const x of rest) void window.onda.invoke('closeBuffer', sid, x.name);
+}
+
+/** Menú del tema de la cabecera (§4.7): copiar, cambiar, modos y los temas anteriores. */
+async function topicMenu(sid: string, channel: string, x: number, y: number, opts: MenuOptions): Promise<void> {
+  const b = getBuffer(sid, channel);
+  if (!b) return;
+  const topic = stripFormatting(b.topic);
+  const me = key(sessions.get(sid)?.info.nick ?? '');
+  const op = canModerate(b.nicks.find((n) => key(n.nick) === me)?.prefix ?? '');
+  // Con +t, sin @ no se puede cambiar el tema.
+  const info = op ? null : await window.onda.invoke<{ modes: Record<string, string> } | null>('chan:info', sid, channel).catch(() => null);
+  const locked = !op && info && 't' in info.modes ? `Necesitas @ en ${channel}` : undefined;
+  const winRunner = winRun(sid, b);
+  const run = (id: string, arg?: string) => {
+    if (id === 'copyTopic') return copyText(topic, 'Copiado el tema');
+    if (id === 'setTopic') return runIn(sid, channel, `/topic ${channel} ${arg ?? ''}`);
+    return winRunner(id, arg);
+  };
+  showMenu(x, y, topicMenuItems({ run, channel, topic, history: topicHistory(sid, channel, b.topic).slice(0, 5).map(stripFormatting), locked }), opts);
 }
 
 let findQuery = '';
@@ -935,13 +1129,6 @@ function matchesFind(line: Line): boolean {
 }
 
 // Filtro de entradas, salidas y desconexiones en los canales
-const JOIN_PART_LABELS: Record<JoinPartMode, string> = {
-  all: 'Mostrar todas',
-  talkers: 'Solo de quien ha hablado',
-  none: 'Ocultar todas',
-};
-const JOIN_PART_MODES = Object.keys(JOIN_PART_LABELS) as JoinPartMode[];
-
 function chanKey(sid: string, channel: string): string {
   return `${key(sessions.get(sid)?.info.name ?? '')}|${key(channel)}`;
 }
@@ -965,18 +1152,6 @@ function setChannelJoinParts(sid: string, channel: string, mode: JoinPartMode | 
   void window.onda.invoke('settings:update', { joinPartsByChannel: map });
 }
 
-function joinPartItems(sid: string, channel: string): MenuItem[] {
-  const own = st.settings.joinPartsByChannel?.[chanKey(sid, channel)];
-  const group = `Entradas y salidas en ${literal(channel)}`;
-  return [
-    ...JOIN_PART_MODES.map((m): MenuItem => ({ label: JOIN_PART_LABELS[m], radio: true, checked: own === m, group, run: () => setChannelJoinParts(sid, channel, m) })),
-    {
-      label: 'Como en el resto', hint: JOIN_PART_LABELS[st.settings.joinParts ?? 'all'].toLowerCase(), radio: true, checked: !own, group,
-      run: () => setChannelJoinParts(sid, channel, null),
-    },
-  ];
-}
-
 function lineRow(b: BufferState, line: Line): HTMLElement {
   const row = el('div', `row ${line.kind}`);
   if (findQuery && matchesFind(line)) row.classList.add('match');
@@ -989,6 +1164,7 @@ function lineRow(b: BufferState, line: Line): HTMLElement {
   row.append(time);
   if (line.nick && (line.kind === 'msg' || line.kind === 'notice')) {
     const relay = splitRelay(line.nick);
+    if (!line.self) row.dataset.nick = relay.name; // «Mencionar a ana» en el clic derecho de la línea
     const nick = el('span', 'nick', (line.prefix ?? '') + relay.name);
     nick.style.color = nickColor(line.nick);
     if (relay.network) {
@@ -1170,6 +1346,7 @@ function onUi(ev: UiEvent): void {
       if (b) b.nicks = ev.nicks;
       renderNicks(winOf(ev.sid, ev.buffer));
       renderHeader(winOf(ev.sid, ev.buffer));
+      if (isActive(ev.sid, ev.buffer)) renderToolbar(); // Modos y Vetos, en gris sin @
       break;
     }
     case 'topic': {
@@ -1430,24 +1607,29 @@ function attachInput(w: Win): void {
   });
 }
 
-// Clic derecho en cualquier caja de texto: cortar, copiar, pegar y seleccionar todo.
+// Clic derecho (o Mayús+F10) en cualquier caja de texto: siempre las mismas filas, en gris si no aplican. En la caja
+// de una ventana, además, Formato ▸ y el submenú de la ventana (§4.5).
 document.addEventListener('contextmenu', (e) => {
   const box = (e.target as HTMLElement).closest('textarea, input') as HTMLInputElement | HTMLTextAreaElement | null;
   if (!box || (box instanceof HTMLInputElement && ['checkbox', 'radio', 'number', 'button', 'submit'].includes(box.type))) return;
   e.preventDefault();
-  const has = box.selectionStart !== box.selectionEnd;
-  const act = (action: string) => () => {
-    box.focus();
-    return window.onda.invoke('edit', action);
-  };
   const editable = !box.readOnly && !box.disabled;
-  const opts = menuFrom(e, { opener: box });
-  showMenu(e.clientX, e.clientY, [
-    ...(has && editable ? ([['Cortar', act('cut')]] as MenuItem[]) : []),
-    ...(has ? ([['Copiar', act('copy')]] as MenuItem[]) : []),
-    ...(editable ? ([['Pegar', act('paste')]] as MenuItem[]) : []),
-    ['Seleccionar todo', act('selectAll')],
-  ], opts);
+  const w = [...wins.values()].find((x) => x.input === box);
+  const b = w ? getBuffer(w.sid, w.name) : undefined;
+  const run = (id: string, arg?: string) => {
+    box.focus();
+    if (id === 'undo') return document.execCommand('undo');
+    if (id === 'format') {
+      const f = FORMAT_ITEMS.find((x) => x.id === arg);
+      if (!f || !(box instanceof HTMLTextAreaElement)) return;
+      insertAtCaret(box, f.code);
+      if (f.code === '\x03') showPalette(box);
+      return;
+    }
+    return window.onda.invoke('edit', id);
+  };
+  const items = inputMenuItems({ run, selection: box.selectionStart !== box.selectionEnd, editable, win: w && b ? winContext(w.sid, b) : undefined });
+  showMenu(e.clientX, e.clientY, items, menuFrom(e, { opener: box, label: 'Edición' }));
 });
 
 document.addEventListener('click', (e) => {
@@ -1476,8 +1658,12 @@ document.addEventListener('keydown', (e) => {
 
 // Barra de menús y opciones de «Ver» (se recuerdan en este equipo)
 type Edge = 'top' | 'bottom' | 'left' | 'right';
-const view: { tree: boolean; nicks: boolean; switchbar: boolean; toolbar: boolean; statusbar: boolean; switchPos: Edge; statusPos: 'top' | 'bottom' } = {
-  tree: false, nicks: true, switchbar: true, toolbar: true, statusbar: true, switchPos: 'bottom', statusPos: 'bottom',
+const view: {
+  tree: boolean; nicks: boolean; switchbar: boolean; toolbar: boolean; statusbar: boolean; switchPos: Edge; statusPos: 'top' | 'bottom';
+  /** Barra de botones con iconos y texto (si no, solo iconos). */
+  toolbarText: boolean;
+} = {
+  tree: false, nicks: true, switchbar: true, toolbar: true, statusbar: true, switchPos: 'bottom', statusPos: 'bottom', toolbarText: false,
 };
 try {
   Object.assign(view, JSON.parse(localStorage.getItem('onda.ver') ?? '{}'));
@@ -1489,6 +1675,7 @@ function applyView(): void {
   document.body.classList.toggle('hide-nicks', !view.nicks);
   document.body.classList.toggle('hide-switchbar', !view.switchbar);
   document.body.classList.toggle('hide-toolbar', !view.toolbar);
+  document.body.classList.toggle('tb-text', !!view.toolbarText);
   // Barra de ventanas: arriba o abajo va en la columna principal; a izquierda o derecha, junto al escritorio.
   if (!['top', 'bottom', 'left', 'right'].includes(view.switchPos)) view.switchPos = 'bottom';
   const bar = $('switchbar');
@@ -1539,8 +1726,7 @@ function queryDialog(): void {
   });
 }
 
-function nickDialog(): void {
-  const { sid, buffer } = st.active;
+function nickDialog(sid = st.active.sid, buffer = st.active.buffer): void {
   const current = sid === LOCAL ? st.settings.nick : sessions.get(sid)?.info.nick ?? st.settings.nick;
   void askFields('Cambiar de nick', [{ label: 'Nick nuevo', value: current, required: true }], { ok: 'Cambiar' }).then((v) => {
     const nick = v?.[0].split(/\s+/)[0];
@@ -1568,13 +1754,19 @@ function registerDialog(): void {
 }
 
 /** «Cambiar el tema…»: abre Modos y tema con el foco en el tema. */
-async function editTopic(): Promise<void> {
-  const b = activeBuffer();
+async function editTopic(sid = st.active.sid, channel = st.active.buffer): Promise<void> {
+  const b = getBuffer(sid, channel);
   if (b?.type !== 'channel') return send('/topic'); // explica que hay que estar en un canal
-  await openChanCentral(st.active.sid, b.name);
+  await openChanCentral(sid, b.name);
   const t = $<HTMLInputElement>('cc-topic');
   t.focus();
   t.select();
+}
+
+/** «Vetos, excepciones e invitaciones…»: Modos y tema con el foco en las pestañas de las listas. */
+async function openBanList(sid: string, channel: string): Promise<void> {
+  await openChanCentral(sid, channel);
+  $('cc-tabs').querySelector<HTMLElement>('.cc-tab')?.focus();
 }
 
 // ------------------------------------------------- orden de las ventanas (barra de pestañas, Ctrl+1…9, Ventana)
@@ -1679,16 +1871,24 @@ async function zoom(dir: -1 | 0 | 1): Promise<void> {
   }
 }
 
-function inviteDialog(): void {
-  const b = activeBuffer();
+function inviteDialog(sid = st.active.sid, channel = st.active.buffer): void {
+  const b = getBuffer(sid, channel);
   if (b?.type !== 'channel') return;
-  const { sid } = st.active;
   const s = sessions.get(sid);
   const here = new Set(b.nicks.map((n) => key(n.nick)));
   const known = [...(s?.buffers.values() ?? [])].filter((x) => x.type === 'query' && !here.has(key(x.name))).map((x) => x.name);
   void askFields(`Invitar a alguien a ${b.name}`, [{ label: 'Nick', required: true, options: known }], { ok: 'Invitar' }).then((v) => {
     const nick = v?.[0].split(/\s+/)[0];
     if (nick) runIn(sid, b.name, `/invite ${nick} ${b.name}`);
+  });
+}
+
+/** Invitar a alguien (desde su privado) a uno de tus canales. */
+function inviteToDialog(sid: string, nick: string): void {
+  const chans = [...(sessions.get(sid)?.buffers.values() ?? [])].filter((x) => x.type === 'channel').map((x) => x.name);
+  void askFields(`Invitar a ${nick}`, [{ label: 'Canal', value: chans[0] ?? '#', required: true, options: chans }], { ok: 'Invitar' }).then((v) => {
+    const chan = v?.[0].split(/\s+/)[0];
+    if (chan) runIn(sid, nick, `/invite ${nick} ${chan}`);
   });
 }
 
@@ -1714,6 +1914,8 @@ const ACTIONS: Record<string, (arg?: string, e?: MouseEvent | KeyboardEvent) => 
   connectOther: () => editNetwork({ name: '', host: '', port: 6697, tls: true, nick: st.settings.nick }),
   nick: () => nickDialog(),
   away: () => toggleAway(),
+  awayMessage: () => awayDialog(),
+  awaySettings: () => openAway(),
   quit: () => quitApp(),
   // Canal
   join: () => joinDialog(),
@@ -1724,11 +1926,9 @@ const ACTIONS: Record<string, (arg?: string, e?: MouseEvent | KeyboardEvent) => 
     if (b?.type === 'channel') void openChanCentral(st.active.sid, b.name);
   },
   topic: () => editTopic(),
-  banList: async () => {
+  banList: () => {
     const b = activeBuffer();
-    if (b?.type !== 'channel') return;
-    await openChanCentral(st.active.sid, b.name);
-    $('cc-tabs').querySelector<HTMLElement>('.cc-tab')?.focus();
+    if (b?.type === 'channel') void openBanList(st.active.sid, b.name);
   },
   invite: () => inviteDialog(),
   unbanLast: () => {
@@ -1762,6 +1962,10 @@ const ACTIONS: Record<string, (arg?: string, e?: MouseEvent | KeyboardEvent) => 
     view[name] = !view[name];
     applyView();
   },
+  toolbarText: (on) => {
+    view.toolbarText = !!on;
+    applyView();
+  },
   switchPos: (pos) => {
     view.switchPos = pos as Edge;
     view.switchbar = true;
@@ -1774,16 +1978,16 @@ const ACTIONS: Record<string, (arg?: string, e?: MouseEvent | KeyboardEvent) => 
   },
   // Herramientas
   find: () => openFind(),
-  logs: () => $('btn-logs').click(),
-  dcc: () => $('btn-dcc').click(),
+  logs: () => openLogs(),
+  dcc: () => openDcc(),
   ignore: () => openIgnore(),
   fkeys: () => openFkeys(),
-  scripts: () => $('btn-scripts').click(),
+  scripts: () => openScripts(),
   servicesEditor: () => {
     const s = netTarget();
     if (s) openServicesEditor(s.info.sid);
   },
-  panel: () => $('btn-panel').click(),
+  panel: () => openPanel(),
   settings: () => $('btn-settings').click(),
   // Ventana
   nextWin: () => cycleWindow(1),
@@ -2021,7 +2225,7 @@ document.addEventListener('pointerdown', disarm, true);
 
 /** Zonas de F6, en orden: botones, pestañas, árbol, conversación, usuarios, caja y barra de estado. */
 const ZONES: { box: () => HTMLElement | null; target: (box: HTMLElement) => HTMLElement | null }[] = [
-  { box: () => $('toolbar'), target: (z) => z.querySelector<HTMLElement>('button') },
+  { box: () => $('toolbar'), target: (z) => z.querySelector<HTMLElement>('.tb[tabindex="0"]') ?? z.querySelector<HTMLElement>('.tb') },
   { box: () => $('switchbar'), target: (z) => z.querySelector<HTMLElement>('.sw.active') ?? z.querySelector<HTMLElement>('.sw') },
   { box: () => $('tree'), target: (z) => z.querySelector<HTMLElement>('.item.active') ?? z.querySelector<HTMLElement>('.item') },
   { box: () => document.querySelector<HTMLElement>('.win.active .log'), target: (z) => (z.hasAttribute('tabindex') ? z : null) },
@@ -2097,44 +2301,148 @@ function openKeysHelp(): void {
   box.scrollTop = 0;
 }
 
+// ------------------------------------------------- barra de botones (role=toolbar)
+
+/** Botones visibles de la barra, en orden: una sola parada de Tab y ←/→, Inicio y Fin entre ellos. */
+const toolButtons = () => [...document.querySelectorAll<HTMLButtonElement>('#toolbar .tb')].filter((x) => !x.hidden && !x.closest('[hidden]'));
+
+/** Deja tabindex=0 en un único botón visible (el indicado, el que lo tenía o el primero). */
+function rovingToolbar(to?: HTMLButtonElement): void {
+  const all = toolButtons();
+  const cur = to ?? all.find((x) => x.tabIndex === 0) ?? all[0];
+  for (const x of document.querySelectorAll<HTMLButtonElement>('#toolbar .tb')) x.tabIndex = x === cur ? 0 : -1;
+}
+
+$('toolbar').addEventListener('focusin', (e) => {
+  const t = (e.target as HTMLElement).closest<HTMLButtonElement>('.tb');
+  if (t) rovingToolbar(t);
+});
+$('toolbar').addEventListener('keydown', (e) => {
+  const t = (e.target as HTMLElement).closest<HTMLButtonElement>('.tb');
+  if (!t || e.ctrlKey || e.altKey || e.metaKey) return;
+  const all = toolButtons();
+  const i = all.indexOf(t);
+  const go = (n: number) => {
+    e.preventDefault();
+    const to = all[(n + all.length) % all.length];
+    rovingToolbar(to);
+    to.focus();
+  };
+  if (e.key === 'ArrowRight') go(i + 1);
+  else if (e.key === 'ArrowLeft') go(i - 1);
+  else if (e.key === 'Home') go(0);
+  else if (e.key === 'End') go(all.length - 1);
+  else if (e.key === 'ArrowDown' && t.getAttribute('aria-haspopup') === 'menu') {
+    e.preventDefault();
+    t.click();
+  }
+});
+// Clic derecho (o Mayús+F10) en la barra: solo iconos o iconos y texto, y ocultarla.
+$('toolbar').addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  showMenu(e.clientX, e.clientY, toolbarMenuItems(runAction, !!view.toolbarText), menuFrom(e, { label: 'Barra de botones' }));
+});
+
+/** Abre el menú de un botón con ▾ anclado a él (aria-expanded mientras está abierto). */
+function buttonMenu(btn: HTMLElement, items: MenuItem[], label: string, e: MouseEvent): void {
+  e.stopPropagation(); // si no, el clic llega al documento y lo cierra
+  // Segundo clic con su menú abierto: se cierra.
+  if (btn.getAttribute('aria-expanded') === 'true' && !$('context-menu').hidden) return hideMenu(true);
+  const r = btn.getBoundingClientRect();
+  btn.setAttribute('aria-expanded', 'true');
+  showMenu(r.left, r.bottom, items, {
+    anchor: r, side: 'below', opener: btn, label, byKeyboard: e.detail === 0,
+    onClose: () => btn.setAttribute('aria-expanded', 'false'),
+  });
+}
+
+const connTarget = () => {
+  const s = netTarget();
+  return s ? { name: netName(s), state: (s.info.state === 'local' ? 'disconnected' : s.info.state) as 'connecting' | 'connected' | 'disconnected' } : undefined;
+};
+
 $('btn-connect').addEventListener('click', () => openServers());
-$('btn-cascade').addEventListener('click', () => arrange('cascade'));
-$('btn-tile').addEventListener('click', () => arrange('grid'));
-$('btn-max').addEventListener('click', () => setMaxed(!desktop.classList.contains('maxed')));
+// Conectar/Desconectar en un solo botón: un segundo clic en medio segundo no cuenta (un doble clic no conecta y desconecta).
+let connClick = 0;
+$('btn-conn').addEventListener('click', () => {
+  const now = performance.now();
+  if (now - connClick < 500) return;
+  connClick = now;
+  const s = netTarget();
+  if (!s) return openServers();
+  if (s.info.state === 'disconnected' || s.info.state === 'local') runIn(s.info.sid, STATUS, '/reconnect');
+  else void disconnectNet(s);
+});
+$('btn-conn-menu').addEventListener('click', (e) => buttonMenu($('btn-conn-menu'), connectionMenuItems(runAction, connTarget()), 'Conexión', e));
+$('btn-join').addEventListener('click', () => joinDialog());
+$('btn-query').addEventListener('click', () => queryDialog());
+$('btn-away').addEventListener('click', () => toggleAway());
+$('btn-away-menu').addEventListener('click', (e) => {
+  const s = netTarget();
+  buttonMenu($('btn-away-menu'), awayMenuItems(runAction, !!s?.info.away, s?.info.state === 'connected'), 'Ausencia', e);
+});
+// Modos y tema y Vetos: solo con un canal activo; en gris (aria-disabled, sin efecto) si no eres @.
+$('btn-modes').addEventListener('click', () => {
+  if ($('btn-modes').getAttribute('aria-disabled') !== 'true') runAction('chanCentral');
+});
+$('btn-bans').addEventListener('click', () => {
+  if ($('btn-bans').getAttribute('aria-disabled') !== 'true') runAction('banList');
+});
 $('btn-find').addEventListener('click', () => openFind());
+$('btn-windows').addEventListener('click', (e) => buttonMenu($('btn-windows'), windowsMenuItems(runAction, desktop.classList.contains('maxed')), 'Ventanas', e));
+
+/** Estado de la barra de botones: conexión, ausente, botones del canal. */
+function renderToolbar(): void {
+  const s = netTarget();
+  const conn = $('btn-conn');
+  const on = !!s && (s.info.state === 'connected' || s.info.state === 'connecting');
+  const label = !s ? 'Conectar…' : on ? `Desconectar de ${netName(s)}` : `Conectar a ${netName(s)}`;
+  conn.classList.toggle('connected', on);
+  conn.setAttribute('aria-label', label);
+  conn.dataset.tip = label;
+  conn.querySelector('.tb-text')!.textContent = on ? 'Desconectar' : 'Conectar';
+  const away = !!s?.info.away;
+  const btnAway = $('btn-away');
+  btnAway.setAttribute('aria-pressed', String(away));
+  btnAway.classList.toggle('on', away);
+  btnAway.dataset.tip = away ? 'Ausente (pulsa para volver) · Ctrl+Mayús+A' : 'Ausente · Ctrl+Mayús+A';
+  const b = activeBuffer();
+  const chan = b?.type === 'channel' ? b : undefined;
+  const me = key(sessions.get(st.active.sid)?.info.nick ?? '');
+  const op = !!chan && canModerate(chan.nicks.find((n) => key(n.nick) === me)?.prefix ?? '');
+  $('sep-chan').hidden = !chan;
+  for (const [id, label2, shortcut] of [['btn-modes', 'Modos y tema', 'Ctrl+M'], ['btn-bans', 'Vetos, excepciones e invitaciones', '']] as const) {
+    const btn = $(id);
+    btn.hidden = !chan;
+    const reason = chan && !op ? `Necesitas @ en ${chan.name}` : '';
+    if (reason) btn.setAttribute('aria-disabled', 'true');
+    else btn.removeAttribute('aria-disabled');
+    btn.dataset.tip = [label2, shortcut, reason].filter(Boolean).join(' · ');
+    if (reason) btn.setAttribute('aria-description', reason);
+    else btn.removeAttribute('aria-description');
+  }
+  rovingToolbar();
+}
+
+// ------------------------------------------------- barras de pestañas y de estado
 
 $('switchbar').addEventListener('contextmenu', (e) => {
   if ((e.target as HTMLElement).closest('.sw')) return;
   e.preventDefault();
-  showMenu(e.clientX, e.clientY, [
-    { label: 'Colocar la barra de ventanas', header: true },
-    ...(['top', 'bottom', 'left', 'right'] as const).map((pos): MenuItem => ({
-      label: { top: 'Arriba', bottom: 'Abajo', left: 'Izquierda', right: 'Derecha' }[pos],
-      radio: true, checked: view.switchPos === pos, group: 'Colocar la barra de ventanas',
-      run: () => {
-        view.switchPos = pos;
-        applyView();
-      },
-    })),
-  ], menuFrom(e));
+  showMenu(e.clientX, e.clientY, switchbarMenuItems(runAction, view.switchPos), menuFrom(e, { label: 'Barra de pestañas' }));
 });
 $('statusbar').addEventListener('contextmenu', (e) => {
   e.preventDefault();
-  showMenu(e.clientX, e.clientY, [
-    { label: 'Colocar la barra de estado', header: true },
-    ...(['top', 'bottom'] as const).map((pos): MenuItem => ({
-      label: { top: 'Arriba', bottom: 'Abajo' }[pos],
-      radio: true, checked: view.statusPos === pos, group: 'Colocar la barra de estado',
-      run: () => {
-        view.statusPos = pos;
-        applyView();
-      },
-    })),
-    ['Ocultar', () => {
-      view.statusbar = false;
-      applyView();
-    }],
-  ], menuFrom(e));
+  showMenu(e.clientX, e.clientY, statusbarMenuItems(runAction, view.statusPos), menuFrom(e, { label: 'Barra de estado' }));
+});
+$('sb-net').addEventListener('click', (e) => buttonMenu($('sb-net'), connectionMenuItems(runAction, connTarget()), 'Conexión', e));
+$('sb-nick').addEventListener('click', () => {
+  const s = netTarget();
+  nickDialog(s?.info.sid ?? st.active.sid, s && s.info.sid !== st.active.sid ? STATUS : st.active.buffer);
+});
+$('sb-away').addEventListener('click', () => {
+  const s = netTarget();
+  if (s?.info.away) runIn(s.info.sid, sessions.get(st.active.sid) === s ? st.active.buffer : STATUS, '/back');
 });
 
 // ----------------------------------------------------- barra de estado y título
@@ -2149,11 +2457,14 @@ function renderStatus(): void {
   const net = $('sb-net');
   net.className = real ? real.info.state : '';
   net.textContent = real ? `${real.info.name} (${stateLabel(real.info.state)})` : 'Sin conexión';
-  $('sb-nick').textContent = real ? real.info.nick : st.settings.nick;
+  net.setAttribute('aria-label', real ? `Conexión con ${real.info.name}: ${stateLabel(real.info.state)}` : 'Sin conexión');
+  const nick = real ? real.info.nick : st.settings.nick;
+  $('sb-nick').textContent = nick;
+  $('sb-nick').setAttribute('aria-label', `Tu nick: ${nick}. Cambiar de nick`);
   const lag = real && real.info.state === 'connected' && (real.info.lag ?? -1) >= 0 ? real.info.lag! : -1;
   $('sb-lag').textContent = lag >= 0 ? `Lag: ${lag.toFixed(lag < 10 ? 2 : 0)} s` : '';
   $('sb-away').hidden = !real?.info.away;
-  $('btn-away').classList.toggle('on', !!real?.info.away);
+  renderToolbar();
   $('sb-log').textContent = st.settings.logging ? 'Registro activado' : 'Registro desactivado';
   const note = $('sb-note');
   if (lastNote && isActive(lastNote.sid, lastNote.buffer)) lastNote = null;
@@ -2170,11 +2481,6 @@ $('sb-note').addEventListener('click', () => {
 });
 window.setInterval(renderStatus, 20000);
 
-// ----------------------------------------------------- botones nuevos y teclas de función
-$('btn-disconnect').addEventListener('click', () => void disconnectNet());
-$('btn-join').addEventListener('click', () => joinDialog());
-$('btn-query').addEventListener('click', () => queryDialog());
-$('btn-away').addEventListener('click', () => send('/away'));
 
 // Búsqueda en la conversación (Ctrl+F)
 function applyFind(): void {
@@ -2228,7 +2534,6 @@ async function start(): Promise<void> {
   for (const d of snap.dialogs) syncDialog(d.name, d);
   for (const d of snap.dccs) dccs.set(d.id, d);
   window.onda.onUi(onUi);
-  $('btn-max').classList.toggle('on', desktop.classList.contains('maxed'));
   activate(LOCAL, STATUS);
   renderDcc();
   renderStatus();

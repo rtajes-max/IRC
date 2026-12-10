@@ -174,10 +174,10 @@ export async function loadScripts(reset = true): Promise<void> {
   if (reset) showScript(scripts.find((s) => s.name === currentScript) ?? scripts[0] ?? null);
 }
 
-$('btn-scripts').addEventListener('click', async () => {
+export async function openScripts(): Promise<void> {
   await loadScripts();
   dialog('dlg-scripts').showModal();
-});
+}
 $('script-new').addEventListener('click', () => showScript(null));
 $('script-save').addEventListener('click', async () => {
   const name = $<HTMLInputElement>('script-name').value.trim();
@@ -205,10 +205,16 @@ $<HTMLTextAreaElement>('script-source').addEventListener('keydown', (e) => {
 export function renderDcc(): void {
   const list = $('dcc-list');
   list.replaceChildren();
-  const pending = [...dccs.values()].filter((d) => d.status === 'offered').length;
+  // Botón de la barra: solo si hay transferencias, con el número de las que siguen en marcha o esperan respuesta.
+  const live = [...dccs.values()].filter((d) => d.status === 'offered' || d.status === 'waiting' || d.status === 'active').length;
   const badge = $('dcc-badge');
-  badge.hidden = pending === 0;
-  badge.textContent = String(pending);
+  badge.hidden = live === 0;
+  badge.textContent = String(live);
+  const btn = $('btn-dcc');
+  btn.hidden = dccs.size === 0;
+  const label = live ? `Transferencias de archivos (${live} en curso)` : 'Transferencias de archivos';
+  btn.setAttribute('aria-label', label);
+  btn.dataset.tip = label;
   if (!dccs.size) list.append(el('div', 'empty', 'No hay transferencias. Para enviar un archivo, haz clic en un nick y elige «Enviar archivo…».'));
   const status: Record<DccInfo['status'], string> = {
     offered: 'pendiente de aceptar', waiting: 'esperando al destinatario', active: 'en curso', done: 'completado', failed: 'fallido', rejected: 'cancelado',
@@ -245,20 +251,20 @@ export function renderDcc(): void {
 const PANEL: [string, string, () => void][] = [
   ['Ajustes generales', '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>', () => $('btn-settings').click()],
   ['Redes y conexión', '<path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/>', () => $('btn-connect').click()],
-  ['Sistema de ausencia', '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>', () => openAway()],
+  ['Sistema de ausencia', '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>', () => openAway()],
   ['Teclas de función', '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>', () => openFkeys()],
   ['Ignorados', '<circle cx="12" cy="12" r="8"/><path d="M6.5 6.5l11 11"/>', () => openIgnore()],
-  ['Scripts', '<path d="M8 6l-5 6 5 6M16 6l5 6-5 6M13 4l-2 16"/>', () => $('btn-scripts').click()],
+  ['Scripts', '<path d="M8 6l-5 6 5 6M16 6l5 6-5 6M13 4l-2 16"/>', () => void openScripts()],
   ['Lista de canales', '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>', () => $('btn-list').click()],
-  ['Transferencias DCC', '<path d="M7 4v14M3 14l4 4 4-4M17 20V6M13 10l4-4 4 4"/>', () => $('btn-dcc').click()],
-  ['Registros', '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11"/>', () => $('btn-logs').click()],
+  ['Transferencias de archivos', '<path d="M7 4v14M3 14l4 4 4-4M17 20V6M13 10l4-4 4 4"/>', () => openDcc()],
+  ['Registros', '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11"/>', () => openLogs()],
 ];
 function svgIcon(paths: string): SVGSVGElement {
   // Los trazos son constantes definidas arriba, nunca texto del usuario.
   const doc = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`, 'image/svg+xml');
   return document.importNode(doc.documentElement, true) as unknown as SVGSVGElement;
 }
-$('btn-panel').addEventListener('click', () => {
+export function openPanel(): void {
   const grid = $('panel-grid');
   grid.replaceChildren();
   for (const [label, icon, open] of PANEL) {
@@ -272,9 +278,10 @@ $('btn-panel').addEventListener('click', () => {
     grid.append(b);
   }
   dialog('dlg-panel').showModal();
-});
+}
 
-function openAway(): void {
+/** Ajustes del sistema de ausencia (mensaje, aviso automático, sufijo del nick). */
+export function openAway(): void {
   const f = $<HTMLFormElement>('away-form');
   (f.elements.namedItem('awayMessage') as HTMLInputElement).value = st.settings.awayMessage;
   (f.elements.namedItem('awayAutoReply') as HTMLInputElement).checked = st.settings.awayAutoReply;
@@ -569,14 +576,15 @@ $('list-filter').addEventListener('keydown', (e) => {
 });
 
 // Transferencias y registros
-$('btn-dcc').addEventListener('click', () => {
+export function openDcc(): void {
   renderDcc();
   dialog('dlg-dcc').showModal();
-});
-$('btn-logs').addEventListener('click', () => {
+}
+$('btn-dcc').addEventListener('click', openDcc);
+export function openLogs(): void {
   dialog('dlg-logs').showModal();
   $('logs-query').focus();
-});
+}
 $('logs-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const q = $<HTMLInputElement>('logs-query').value.trim();

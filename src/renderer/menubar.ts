@@ -59,6 +59,15 @@ export interface BarContext {
 
 const JP: [JoinPartMode, string][] = [['all', '&Todas'], ['talkers', '&Solo de quien ha hablado'], ['none', '&Ninguna']];
 
+/** Radios «Entradas y salidas» de un canal (los mismos en Canal, en el menú de la ventana y en el de su pestaña). */
+export function channelJoinPartItems(channel: string, current: JoinPartMode | null, run: (mode: string) => (e?: MouseEvent | KeyboardEvent) => void): MenuItem[] {
+  const group = `Entradas y salidas en ${literal(channel)}`;
+  return [
+    { label: '&Como en el resto', radio: true, checked: current === null, group, run: run('') },
+    ...JP.map(([m, label]): MenuItem => ({ label, radio: true, checked: current === m, group, run: run(m) })),
+  ];
+}
+
 export const BAR_MENUS = ['servidor', 'canal', 'ver', 'herramientas', 'ventana', 'ayuda'] as const;
 export type BarMenu = (typeof BAR_MENUS)[number];
 
@@ -109,14 +118,7 @@ export function barMenu(name: BarMenu, c: BarContext): MenuItem[] {
       }
       items.push({ label: '&Invitar a alguien…', disabled: off, run: run('invite') });
       if (ch) {
-        const group = `Entradas y salidas en ${literal(ch.name)}`;
-        items.push({
-          label: 'Entradas y sali&das',
-          items: [
-            { label: '&Como en el resto', radio: true, checked: ch.joinParts === null, group, run: run('chanJoinParts', '') },
-            ...JP.map(([m, label]): MenuItem => ({ label, radio: true, checked: ch.joinParts === m, group, run: run('chanJoinParts', m) })),
-          ],
-        });
+        items.push({ label: 'Entradas y sali&das', items: channelJoinPartItems(ch.name, ch.joinParts, (m) => run('chanJoinParts', m)) });
       } else items.push({ label: 'Entradas y sali&das', disabled: off, items: [] });
       // Los servicios, al final del bloque del canal.
       if (ch?.services) items.push({ label: 'Servi&cios del canal', hint: ch.services.bot, items: ch.services.items });

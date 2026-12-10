@@ -70,6 +70,11 @@ export function rememberTopic(sid: string, channel: string, topic: string): void
   }
 }
 
+/** Temas anteriores de un canal (del más reciente al más antiguo), sin el actual. */
+export function topicHistory(sid: string, channel: string, current = ''): string[] {
+  return (loadTopics()[topicsKey(sid, channel)] ?? []).filter((t) => t !== current);
+}
+
 // ----------------------------------------------------------------- ventana
 
 export async function openChanCentral(sid: string, channel: string): Promise<void> {

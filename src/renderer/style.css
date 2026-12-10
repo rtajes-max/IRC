@@ -213,6 +213,34 @@ body.status-top #statusbar { order: 15; }
 #toolbar .tb.on { color: var(--accent); box-shadow: var(--press); background: linear-gradient(var(--btn-bottom), var(--btn-top)); transform: translateY(2px); }
 #toolbar .tb .badge { position: absolute; top: -5px; right: -5px; min-width: 16px; font-size: 10px; line-height: 15px; padding: 0 4px; }
 #toolbar .sep { width: 1px; align-self: stretch; margin: 3px 5px; background: var(--btn-edge); box-shadow: 1px 0 0 var(--shine); }
+#toolbar { z-index: 3; }
+/* Botón con su ▾ aparte (un botón propio, con aria-haspopup): Conectar y Ausente. */
+#toolbar .tb-pair { display: inline-flex; }
+#toolbar .tb-pair .tb:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+#toolbar .tb-pair .tb-drop { width: 18px; border-left-width: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+#toolbar .tb-drop svg { width: 12px; height: 12px; }
+#toolbar .tb-caret { font-size: 10px; margin-left: 1px; }
+#toolbar .tb.tb-wide { width: auto; padding: 0 7px; }
+/* Conectar/Desconectar: un icono u otro según el estado. */
+#btn-conn .ic-unplug, #btn-conn.connected .ic-plug { display: none; }
+#btn-conn.connected .ic-unplug { display: inline; }
+#toolbar .tb[aria-pressed='true'] { color: var(--accent); box-shadow: var(--press); background: linear-gradient(var(--btn-bottom), var(--btn-top)); transform: translateY(2px); }
+#toolbar .tb[aria-disabled='true'] { opacity: 0.5; cursor: default; }
+/* «Iconos y texto»: la etiqueta bajo la barra de botones (Ver > Barra de botones, clic derecho en la barra). */
+#toolbar .tb-text { display: none; }
+body.tb-text #toolbar .tb:not(.tb-drop) { width: auto; gap: 6px; padding: 0 10px; }
+body.tb-text #toolbar .tb-text { display: inline; font-size: 0.9em; white-space: nowrap; }
+/* Etiqueta emergente con el atajo: con el ratón encima y también con el foco del teclado. */
+#toolbar .tb[data-tip]:hover::after, #toolbar .tb[data-tip]:focus-visible::after {
+  content: attr(data-tip); position: absolute; top: calc(100% + 7px); left: 50%; transform: translateX(-50%);
+  padding: 3px 9px; border-radius: 6px; background: var(--text); color: var(--panel); font-size: 12px; font-weight: 500;
+  white-space: nowrap; pointer-events: none; z-index: 60; box-shadow: 0 3px 10px var(--drop);
+}
+#toolbar .tb.tip-start[data-tip]:hover::after, #toolbar .tb.tip-start[data-tip]:focus-visible::after { left: 0; transform: none; }
+#toolbar .tb.tip-end[data-tip]:hover::after, #toolbar .tb.tip-end[data-tip]:focus-visible::after { left: auto; right: 0; transform: none; }
+@media (forced-colors: active) {
+  #toolbar .tb[data-tip]:hover::after, #toolbar .tb[data-tip]:focus-visible::after { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+}
 
 #switchbar { display: flex; flex-wrap: wrap; gap: 5px 5px; padding: 5px 8px 8px; }
 body.switch-bottom #switchbar, #statusbar { border-bottom: 0; border-top: 1px solid var(--btn-edge); }
@@ -229,6 +257,13 @@ body.status-top #statusbar { border-top: 0; border-bottom: 1px solid var(--btn-e
 
 #statusbar { display: flex; align-items: center; gap: 8px; padding: 3px 8px; font-size: 0.86em; color: var(--muted); white-space: nowrap; overflow: hidden; }
 #statusbar > span:not(.spacer):not(:empty) { padding: 1px 9px; border-radius: 999px; background: var(--panel-2); box-shadow: var(--well); }
+/* Nick, red y «Ausente · volver» son botones (clic: cambiar de nick, menú de conexión, volver). */
+#statusbar > button:not(#sb-note) { padding: 1px 9px; border: 1px solid transparent; border-radius: 999px; background: var(--panel-2); box-shadow: var(--well); color: inherit; font-size: 1em; }
+#statusbar > button:not(#sb-note):hover { border-color: var(--btn-edge); filter: none; }
+#statusbar > button:not(#sb-note):active { transform: none; }
+#statusbar > button:focus-visible { outline-offset: 0; }
+#sb-nick { color: var(--text); }
+#sb-live { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
 #sb-clock { font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
 #sb-net::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--muted); box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.5), 0 0 0 1px var(--shade); }
 #sb-net.connected::before { background: var(--join); }
@@ -242,7 +277,7 @@ body.status-top #statusbar { border-top: 0; border-bottom: 1px solid var(--btn-e
 #find-count { color: var(--muted); font-size: 0.86em; white-space: nowrap; }
 #find button { width: 28px; height: 26px; padding: 0; border-radius: 50%; font-size: 1.1em; line-height: 1; }
 
-#layout { flex: 1; display: flex; min-height: 0; }
+#layout { flex: 1; display: flex; min-height: 0; position: relative; z-index: 1; }
 #tree { width: 196px; flex: none; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--btn-edge); padding: 8px 6px; box-shadow: inset -6px 0 8px -8px var(--drop); }
 .net { margin-bottom: 8px; }
 .item { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 8px 4px 20px; border-color: transparent; background: none; box-shadow: none; text-align: left; white-space: nowrap; }
@@ -314,6 +349,10 @@ body.status-top #statusbar { border-top: 0; border-bottom: 1px solid var(--btn-e
 .win-title { font-weight: 700; white-space: nowrap; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 0 var(--shine); }
 .win-title .count { margin-left: 6px; font-weight: 400; color: var(--muted); }
 .win-topic { flex: 1; min-width: 0; color: var(--muted); font-size: 0.92em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.win-topic[tabindex] { cursor: text; border-radius: 6px; padding: 1px 4px; }
+.win-topic.empty { font-style: italic; }
+.win-topic[tabindex]:focus-visible { outline-offset: 0; }
+.log:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .win-btn { flex: none; width: 24px; height: 24px; padding: 0; border-radius: 50%; font-size: 13px; line-height: 1; color: var(--muted); box-shadow: inset 0 1px 0 var(--shine), 0 1px 0 var(--btn-edge-deep), 0 2px 3px var(--drop-soft); }
 .win-btn:active { transform: translateY(1px); }
 .win-btn:hover { color: var(--text); }
@@ -338,7 +377,8 @@ body.status-top #statusbar { border-top: 0; border-bottom: 1px solid var(--btn-e
 
 .typing { min-height: 18px; padding: 0 14px; color: var(--muted); font-size: 0.86em; }
 .input-form { display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px 9px; border-top: 1px solid var(--btn-edge); background: linear-gradient(var(--bar-top), var(--bar-bottom)); box-shadow: inset 0 1px 0 var(--shine); }
-.my-nick { font-weight: 600; padding-top: 6px; color: var(--self); white-space: nowrap; text-shadow: 0 1px 0 var(--shine); }
+.my-nick { font-weight: 600; margin-top: 2px; padding: 3px 8px; color: var(--self); white-space: nowrap; text-shadow: 0 1px 0 var(--shine); border-color: transparent; background: none; box-shadow: none; border-radius: 999px; }
+.my-nick:hover { border-color: var(--btn-edge); background: linear-gradient(var(--btn-top), var(--btn-bottom)); }
 .input { flex: 1; resize: none; max-height: 140px; overflow-y: hidden; font-family: var(--chat-font); border-radius: 16px !important; padding: 6px 14px !important; }
 
 /* Maximizadas: solo se ve la ventana activa, ocupando todo el escritorio. */

@@ -5,13 +5,8 @@ import {
 } from '../core/services';
 import { askFields } from './dialogs';
 import { $, el } from './dom';
-import { type MenuItem, literal } from './menu-model';
+import { type MenuItem } from './menu-model';
 import { sessions, st } from './state';
-
-/** Nombre con el que se guarda la personalización: el de la red tal como la tienes guardada. */
-function networkName(sid: string): string {
-  return sessions.get(sid)?.info.name ?? '';
-}
 
 /** Perfil de servicios en uso para una conexión: el personalizado o el detectado. */
 export function profileFor(sid: string): ServiceProfile {
@@ -20,29 +15,25 @@ export function profileFor(sid: string): ServiceProfile {
   return custom[serviceKey(info?.name ?? '')] ?? custom[serviceKey(info?.network ?? '')] ?? presetById(info?.services ?? 'anope');
 }
 
-/** Nombre corto para el submenú: «Servicios (CHaN)», «Servicios (ChanServ)»… */
-export function servicesLabel(sid: string, which: 'user' | 'channel' | 'server'): string {
+/**
+ * Bot que atiende un menú de servicios en esta red (NickServ, ChanServ, CHaN…), o '' si no hay. Va como pista
+ * gris junto a la etiqueta llana («Servicios del canal ‹ChanServ›», «Mi cuenta ‹NickServ›»). En un privado
+ * (`query`) no hay canal: el que atiende es el bot de nicks.
+ */
+export function serviceBot(sid: string, which: 'user' | 'channel' | 'server' | 'query'): string {
   const b = profileFor(sid).bots;
-  const bot = which === 'server' ? b.nick || b.chan : b.chan || b.nick;
-  return bot ? `Servicios (${bot})` : 'Servicios';
-}
-
-/** Bot que atiende un menú de servicios en esta red (NickServ, ChanServ, CHaN…), o '' si no hay. */
-export function serviceBot(sid: string, which: 'user' | 'channel' | 'server'): string {
-  const b = profileFor(sid).bots;
-  return (which === 'server' ? b.nick || b.chan : b.chan || b.nick) ?? '';
+  return (which === 'server' || which === 'query' ? b.nick || b.chan : b.chan || b.nick) ?? '';
 }
 
 /**
  * Elementos de menú de servicios para un usuario, un canal o la ventana del servidor. `run` envía cada
- * comando a la ventana. Al final, un acceso para personalizar el menú de esta red.
+ * comando a la ventana. Solo acciones: para personalizar el menú de la red está Herramientas > Servicios de X….
  */
 export function serviceItems(
   sid: string,
   which: 'user' | 'channel' | 'server',
   ctx: { chan?: string; nick?: string },
   run: (command: string) => void,
-  opts: { customize?: boolean } = {},
 ): MenuItem[] {
   const p = profileFor(sid);
   const me = sessions.get(sid)?.info.nick ?? '';
@@ -72,11 +63,7 @@ export function serviceItems(
     while (out.length && out[out.length - 1] === null) out.pop();
     return out;
   };
-  const items = build(parseServiceMenu(p[which]));
-  if (opts.customize === false) return items;
-  if (items.length) items.push(null);
-  items.push([`Personalizar los servicios de ${literal(networkName(sid))}…`, () => openServicesEditor(sid)]);
-  return items;
+  return build(parseServiceMenu(p[which]));
 }
 
 /**

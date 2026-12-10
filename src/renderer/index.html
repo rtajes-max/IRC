@@ -16,26 +16,29 @@
     <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="-1" data-menu="ventana" data-key="n">Ve<u class="mnemonic">n</u>tana</button>
     <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" tabindex="-1" data-menu="ayuda" data-key="y">A<u class="mnemonic">y</u>uda</button>
   </div>
-  <header id="toolbar">
-    <button id="btn-connect" type="button" class="tb" title="Servidores (conectar)" aria-label="Conectar a un servidor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/></svg></button>
-    <button id="btn-disconnect" type="button" class="tb" title="Desconectar" aria-label="Desconectar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4M4 4l16 16"/></svg></button>
+  <header id="toolbar" role="toolbar" aria-label="Acciones rápidas">
+    <button id="btn-connect" type="button" class="tb tip-start" tabindex="0" aria-label="Servidores" aria-keyshortcuts="Alt+E" data-tip="Servidores · Alt+E"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M8 7h.01M8 17h.01"/></svg><span class="tb-text">Servidores</span></button>
+    <span class="tb-pair">
+      <button id="btn-conn" type="button" class="tb" tabindex="-1" aria-label="Conectar" data-tip="Conectar"><svg class="ic-plug" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/></svg><svg class="ic-unplug" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v5a5 5 0 0 1-10 0zM12 17v4M4 4l16 16"/></svg><span class="tb-text">Conectar</span></button>
+      <button id="btn-conn-menu" type="button" class="tb tb-drop" tabindex="-1" aria-label="Más opciones de conexión" aria-haspopup="menu" aria-expanded="false" data-tip="Reconectar, desconectar, servidores…"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>
+    </span>
     <span class="sep" aria-hidden="true"></span>
-    <button id="btn-join" type="button" class="tb" title="Entrar en un canal" aria-label="Entrar en un canal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/></svg></button>
-    <button id="btn-list" type="button" class="tb" title="Lista de canales" aria-label="Lista de canales"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
-    <button id="btn-query" type="button" class="tb" title="Conversación privada" aria-label="Conversación privada"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg></button>
-    <button id="btn-away" type="button" class="tb" title="Ausente / volver" aria-label="Ausente / volver"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button>
+    <button id="btn-join" type="button" class="tb" tabindex="-1" aria-label="Entrar en un canal" aria-keyshortcuts="Control+J" data-tip="Entrar en un canal · Ctrl+J"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/></svg><span class="tb-text">Entrar</span></button>
+    <button id="btn-list" type="button" class="tb" tabindex="-1" aria-label="Lista de canales" aria-keyshortcuts="Control+Shift+J" data-tip="Lista de canales · Ctrl+Mayús+J"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span class="tb-text">Lista</span></button>
+    <button id="btn-query" type="button" class="tb" tabindex="-1" aria-label="Conversación privada" aria-keyshortcuts="Control+P" data-tip="Conversación privada · Ctrl+P"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg><span class="tb-text">Privado</span></button>
+    <span class="tb-pair">
+      <button id="btn-away" type="button" class="tb" tabindex="-1" aria-label="Ausente" aria-pressed="false" aria-keyshortcuts="Control+Shift+A" data-tip="Ausente · Ctrl+Mayús+A"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg><span class="tb-text">Ausente</span></button>
+      <button id="btn-away-menu" type="button" class="tb tb-drop" tabindex="-1" aria-label="Más opciones de ausencia" aria-haspopup="menu" aria-expanded="false" data-tip="Mensaje y ajustes de ausencia"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>
+    </span>
+    <span class="sep" id="sep-chan" aria-hidden="true" hidden></span>
+    <button id="btn-modes" type="button" class="tb" tabindex="-1" hidden aria-label="Modos y tema" aria-keyshortcuts="Control+M" data-tip="Modos y tema · Ctrl+M"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/><circle cx="19" cy="19" r="3"/></svg><span class="tb-text">Modos y tema</span></button>
+    <button id="btn-bans" type="button" class="tb" tabindex="-1" hidden aria-label="Vetos del canal" data-tip="Vetos, excepciones e invitaciones"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M6.5 6.5l11 11"/></svg><span class="tb-text">Vetos</span></button>
     <span class="sep" aria-hidden="true"></span>
-    <button id="btn-scripts" type="button" class="tb" title="Scripts" aria-label="Scripts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l-5 6 5 6M16 6l5 6-5 6M13 4l-2 16"/></svg></button>
-    <button id="btn-dcc" type="button" class="tb" title="Transferencias y chats DCC" aria-label="Transferencias y chats DCC"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v14M3 14l4 4 4-4M17 20V6M13 10l4-4 4 4"/></svg><span id="dcc-badge" class="badge" hidden></span></button>
-    <button id="btn-logs" type="button" class="tb" title="Buscar en los registros" aria-label="Buscar en los registros"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11"/></svg></button>
-    <button id="btn-find" type="button" class="tb" title="Buscar en las conversaciones (Ctrl+F)" aria-label="Buscar en las conversaciones (Ctrl+F)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M16 16l5 5"/></svg></button>
-    <span class="sep" aria-hidden="true"></span>
-    <button id="btn-cascade" type="button" class="tb" title="Ventanas en cascada" aria-label="Ventanas en cascada"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="13" height="11" rx="1"/><path d="M8 18h13V8"/></svg></button>
-    <button id="btn-tile" type="button" class="tb" title="Ventanas en mosaico" aria-label="Ventanas en mosaico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg></button>
-    <button id="btn-max" type="button" class="tb" title="Maximizar o restaurar las ventanas" aria-label="Maximizar o restaurar las ventanas"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 8h16"/></svg></button>
+    <button id="btn-find" type="button" class="tb" tabindex="-1" aria-label="Buscar en esta ventana" aria-keyshortcuts="Control+F" data-tip="Buscar en esta ventana · Ctrl+F"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M16 16l5 5"/></svg><span class="tb-text">Buscar</span></button>
+    <button id="btn-windows" type="button" class="tb tb-wide" tabindex="-1" aria-label="Ventanas" aria-haspopup="menu" aria-expanded="false" data-tip="Organizar las ventanas"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="13" height="11" rx="1"/><path d="M8 18h13V8"/></svg><span class="tb-text">Ventanas</span><span class="tb-caret" aria-hidden="true">▾</span></button>
     <span class="spacer"></span>
-    <button id="btn-panel" type="button" class="tb" title="Panel de control" aria-label="Panel de control"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><circle cx="17.5" cy="17.5" r="3.5"/></svg></button>
-    <button id="btn-settings" type="button" class="tb" title="Ajustes" aria-label="Ajustes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+    <button id="btn-dcc" type="button" class="tb tip-end" tabindex="-1" hidden aria-label="Transferencias de archivos" data-tip="Transferencias de archivos"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v14M3 14l4 4 4-4M17 20V6M13 10l4-4 4 4"/></svg><span class="tb-text">Transferencias</span><span id="dcc-badge" class="badge" hidden></span></button>
+    <button id="btn-settings" type="button" class="tb tip-end" tabindex="-1" aria-label="Ajustes" aria-keyshortcuts="Alt+O" data-tip="Ajustes · Alt+O"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span class="tb-text">Ajustes</span></button>
   </header>
   <div id="switchbar" role="tablist" aria-label="Ventanas abiertas"></div>
   <div id="layout">
@@ -47,11 +50,12 @@
   </div>
   <footer id="statusbar">
     <span id="sb-clock" title="Hora"></span>
-    <span id="sb-net"></span>
-    <span id="sb-nick"></span>
+    <button id="sb-net" type="button" aria-haspopup="menu" aria-expanded="false" title="Conexión: reconectar, desconectar, servidores"></button>
+    <button id="sb-nick" type="button" title="Cambiar de nick"></button>
     <span id="sb-lag" title="Retardo con el servidor"></span>
-    <span id="sb-away" hidden>Ausente</span>
+    <button id="sb-away" type="button" hidden title="Volver (dejar de estar ausente)">Ausente · volver</button>
     <button id="sb-note" type="button" hidden></button>
+    <span id="sb-live" role="status" aria-live="polite"></span>
     <span class="spacer"></span>
     <span id="sb-log"></span>
   </footer>
@@ -166,7 +170,7 @@
         <label class="check full"><input name="awayAutoReply" type="checkbox"> Avisar a quien me escriba o me mencione (una vez cada diez minutos)</label>
         <label class="full">Añadir al nick mientras estoy ausente (vacío: no cambiarlo) <input name="awayNickSuffix" maxlength="12" placeholder="|ausente"></label>
       </div>
-      <p class="hint">Al volver verás la lista de quienes te escribieron. Se activa con el icono de la luna, con /away o desde el menú Canal.</p>
+      <p class="hint">Al volver verás la lista de quienes te escribieron. Se activa con el botón Ausente, con Ctrl+Mayús+A, con /away o desde el menú Servidor.</p>
       <menu>
         <button type="button" class="close">Cancelar</button>
         <button type="submit" class="primary">Guardar</button>
