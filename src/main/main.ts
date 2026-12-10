@@ -60,6 +60,7 @@ app.whenReady().then(() => {
   h('closeBuffer', (sid: string, buffer: string) => core.closeBuffer(sid, buffer));
   h('chan:info', (sid: string, channel: string) => core.channelInfo(String(sid), String(channel)));
   h('chan:list', (sid: string, channel: string, mode: string) => core.requestModeList(String(sid), String(channel), String(mode)));
+  h('nick:info', (sid: string, channel: string, nick: string) => core.nickInfo(String(sid), String(channel ?? ''), String(nick)));
   h('chan:apply', (sid: string, channel: string, change: { topic?: string; modes?: string; args?: string[] }) =>
     core.applyChannel(String(sid), String(channel), change && typeof change === 'object' ? change : {}));
   h('connect', (cfg: NetworkConfig, save: boolean) => {

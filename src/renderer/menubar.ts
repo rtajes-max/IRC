@@ -39,6 +39,8 @@ export interface BarContext {
     joinParts: JoinPartMode | null;
     /** Último veto puesto en el canal (para «Quitar el último veto»). */
     lastBan?: string;
+    /** Eres @ o % en el canal (sin ello, «Quitar el último veto» sale en gris). */
+    op?: boolean;
     services?: { bot: string; items: MenuItem[] | (() => MenuItem[]) };
   };
   /** Tipo de la ventana activa: «Cerrar esta ventana» no existe en la consola. */
@@ -99,7 +101,12 @@ export function barMenu(name: BarMenu, c: BarContext): MenuItem[] {
         { label: 'Cambiar el &tema…', disabled: off, run: run('topic') },
         { label: '&Vetos, excepciones e invitaciones…', disabled: off, run: run('banList') },
       );
-      if (ch?.lastBan) items.push({ label: '&Quitar el último veto', hint: ch.lastBan, run: run('unbanLast') });
+      if (ch?.lastBan) {
+        items.push({
+          label: '&Quitar el último veto', hint: ch.op === false ? undefined : ch.lastBan, run: run('unbanLast'),
+          disabled: ch.op === false ? `Necesitas @ en ${ch.name}` : undefined,
+        });
+      }
       items.push({ label: '&Invitar a alguien…', disabled: off, run: run('invite') });
       if (ch) {
         const group = `Entradas y salidas en ${literal(ch.name)}`;

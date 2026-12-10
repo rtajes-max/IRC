@@ -119,6 +119,7 @@ $('settings-form').addEventListener('submit', async () => {
     nick: String(f.get('nick')).trim() || st.settings.nick,
     realname: String(f.get('realname')),
     quitMessage: String(f.get('quitMessage')),
+    kickReason: String(f.get('kickReason') ?? '').trim(),
     theme: String(f.get('theme')) as Settings['theme'],
     layout: String(f.get('layout')) === 'modern' ? 'modern' : 'classic',
     fontSize: Math.min(24, Math.max(10, Number(f.get('fontSize')) || 14)),

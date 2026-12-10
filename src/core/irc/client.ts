@@ -104,6 +104,8 @@ export class IrcClient extends EventEmitter {
   serverVersion = '';
   channels = new Map<string, Channel>();
   serverName = '';
+  /** Modos de usuario propios (p. ej. «iow»): la «o» indica operador de red. */
+  userModes = '';
 
   private socket: net.Socket | null = null;
   private inbuf: Buffer = Buffer.alloc(0);
@@ -189,6 +191,7 @@ export class IrcClient extends EventEmitter {
       const was = this.connected;
       this.connected = false;
       this.registered = false;
+      this.userModes = '';
       this.caps.clear();
       this.channels.clear();
       this.queue = [];
@@ -426,6 +429,16 @@ export class IrcClient extends EventEmitter {
         this.lagTimer = setInterval(() => this.registered && this.sendNow(`PING :lag${Date.now()}`), 30000);
         this.lagTimer.unref();
         for (const ch of this.opts.autojoin ?? []) if (ch.trim()) this.join(ch.trim());
+        return;
+      case '221': // RPL_UMODEIS: los modos de usuario actuales
+        this.userModes = (p[1] ?? '').replace(/[^A-Za-z]/g, '');
+        this.emit('umode', this.userModes);
+        this.emit('numeric', msg);
+        return;
+      case '381': // RPL_YOUREOPER
+        if (!this.userModes.includes('o')) this.userModes += 'o';
+        this.emit('umode', this.userModes);
+        this.emit('numeric', msg);
         return;
       case '004':
         this.serverVersion = p[2] ?? '';
@@ -674,6 +687,18 @@ export class IrcClient extends EventEmitter {
   private handleMode(msg: IrcMessage): void {
     const [target, modes = '', ...args] = msg.params;
     if (this.isChannel(target)) this.applyChannelModes(this.channel(target), modes, args);
+    else if (this.isMe(target)) {
+      let add = true;
+      let set = this.userModes;
+      for (const m of modes) {
+        if (m === '+') add = true;
+        else if (m === '-') add = false;
+        else if (add && !set.includes(m)) set += m;
+        else if (!add) set = set.replace(m, '');
+      }
+      this.userModes = set;
+      this.emit('umode', set);
+    }
     this.emit('mode', { nick: msg.nick || msg.prefix, target, modes, args, time: this.msgTime(msg) });
   }
 

@@ -42,6 +42,7 @@ export function serviceItems(
   which: 'user' | 'channel' | 'server',
   ctx: { chan?: string; nick?: string },
   run: (command: string) => void,
+  opts: { customize?: boolean } = {},
 ): MenuItem[] {
   const p = profileFor(sid);
   const me = sessions.get(sid)?.info.nick ?? '';
@@ -72,9 +73,41 @@ export function serviceItems(
     return out;
   };
   const items = build(parseServiceMenu(p[which]));
+  if (opts.customize === false) return items;
   if (items.length) items.push(null);
   items.push([`Personalizar los servicios de ${literal(networkName(sid))}…`, () => openServicesEditor(sid)]);
   return items;
+}
+
+/**
+ * Una entrada concreta del menú de servicios de la red (p. ej. «Darme op» del menú del canal), lista para
+ * ejecutar, o undefined si el perfil de esta red no la tiene. Devuelve también el bot al que va.
+ */
+export function serviceCommand(
+  sid: string,
+  which: 'user' | 'channel' | 'server',
+  label: RegExp,
+  ctx: { chan?: string; nick?: string },
+  run: (command: string) => void,
+): { bot: string; run: () => void } | undefined {
+  const p = profileFor(sid);
+  const vars = { bots: p.bots, chan: ctx.chan, nick: ctx.nick, me: sessions.get(sid)?.info.nick ?? '' };
+  const find = (list: ServiceMenuEntry[]): ServiceMenuEntry | undefined => {
+    for (const e of list) {
+      if (!e) continue;
+      if (e.children) {
+        const hit = find(e.children);
+        if (hit) return hit;
+      } else if (e.command && label.test(e.label) && serviceCommandUsable(e.command, vars) && !servicePrompts(e.command).length) return e;
+    }
+    return undefined;
+  };
+  const hit = find(parseServiceMenu(p[which]));
+  if (!hit?.command) return undefined;
+  const command = hit.command;
+  const bot = /\$(nick|chan|reg|memo|oper|host)bot\b/.exec(command)?.[1] ?? 'chan';
+  const role = SERVICE_ROLES.find((r) => r.role === bot)?.role ?? 'chan';
+  return { bot: p.bots[role] ?? '', run: () => fillServiceCommand(command, { ...vars, answers: [] }).forEach(run) };
 }
 
 // ------------------------------------------------------------- ventana para personalizar

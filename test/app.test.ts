@@ -869,3 +869,75 @@ alias saludo { me saluda a $1 con $2- }`);
     expect(events.get(user)!.some((e) => e.type === 'session:remove')).toBe(true);
   });
 });
+
+describe('acciones de operador: MODE agrupados, KICK, último veto y modos de usuario', () => {
+  it('agrupa según MODES y TARGMAX, no repite el nick como motivo y recuerda el último veto', async () => {
+    const net = await import('node:net');
+    const sent: string[] = [];
+    const srv = net.createServer((x) => {
+      x.setEncoding('utf8');
+      x.on('error', () => undefined);
+      let buf = '';
+      x.on('data', (d: string) => {
+        buf += d;
+        let i: number;
+        while ((i = buf.indexOf('\r\n')) !== -1) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          sent.push(line);
+          if (line.startsWith('USER ')) {
+            x.write(':srv 001 yo :Hola\r\n:srv 005 yo MODES=3 TARGMAX=PRIVMSG:4,KICK:2 PREFIX=(ohv)@%+ CHANMODES=beIq,k,l,imnst :ok\r\n');
+            x.write(':yo!u@h JOIN #sala\r\n:srv 353 yo = #sala :@yo ana luis pepe rosa\r\n:srv 366 yo #sala :fin\r\n');
+            x.write(':ana!~ana@casa.ejemplo.net PRIVMSG #sala :hola\r\n:yo MODE yo +iw\r\n');
+          } else if (line.startsWith('MODE #sala +b ') || line.startsWith('MODE #sala -b ')) x.write(`:yo!u@h ${line}\r\n`);
+          else if (line === 'USERHOST luis') x.write(':srv 302 yo :luis=+~luis@otra.casa.net\r\n');
+          else if (line === 'OPER') x.write(':srv 381 yo :Ahora eres operador\r\n');
+        }
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as import('node:net').AddressInfo).port;
+    const app = new AppCore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'onda-ops-')) });
+    const ev: UiEvent[] = [];
+    app.on('ui', (e: UiEvent) => ev.push(e));
+    const sid = app.connect({ name: 'L', host: '127.0.0.1', port, tls: false, nick: 'yo' });
+    await waitFor(() => ev.some((e) => e.type === 'line' && e.line.text === 'hola'), 'mensaje');
+    await waitFor(() => ev.some((e) => e.type === 'session' && e.umodes === 'iw'), 'modos de usuario');
+    expect(ev.filter((e) => e.type === 'session').pop()).toMatchObject({ prefix: '(ohv)@%+', chanmodes: 'beIq,k,l,imnst' });
+    app.input(sid, '#sala', '/op ana luis pepe rosa');
+    app.input(sid, '#sala', '/devoice ana,luis');
+    app.input(sid, '#sala', '/kick pepe');
+    app.input(sid, '#sala', '/kick ana,luis,rosa fuera de aquí');
+    app.updateSettings({ kickReason: 'Por las normas' });
+    app.input(sid, '#sala', '/k pepe');
+    app.input(sid, '#sala', '/kb ana');
+    await waitFor(() => ev.some((e) => e.type === 'lastban' && e.mask === '*!*@casa.ejemplo.net'), 'último veto');
+    // /ub sin nada quita el último veto; con un nick, los vetos conocidos que le afectan.
+    app.input(sid, '#sala', '/ub');
+    await waitFor(() => ev.some((e) => e.type === 'lastban' && e.mask === null), 'veto quitado');
+    app.input(sid, '#sala', '/ban #sala *!*@*.ejemplo.net');
+    await waitFor(() => sent.includes('MODE #sala +b *!*@*.ejemplo.net'), 'veto puesto');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(app.nickInfo(sid, '#sala', 'ana')).toMatchObject({ userhost: '~ana@casa.ejemplo.net', bans: ['*!*@*.ejemplo.net'] });
+    expect(app.nickInfo(sid, '#sala', 'ana').masks[2]).toBe('*!*@casa.ejemplo.net');
+    app.input(sid, '#sala', '/ub ana');
+    // Sin máquina conocida, se pregunta con USERHOST (y la respuesta no se escribe).
+    expect(app.nickInfo(sid, '#sala', 'luis').userhost).toBeUndefined();
+    await waitFor(() => sent.includes('USERHOST luis'), 'USERHOST');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(app.nickInfo(sid, '#sala', 'luis').userhost).toBe('~luis@otra.casa.net');
+    expect(ev.some((e) => e.type === 'line' && /otra\.casa\.net/.test(e.line.text))).toBe(false);
+    app.input(sid, '#sala', '/quote OPER');
+    await waitFor(() => ev.some((e) => e.type === 'session' && e.umodes?.includes('o')), 'IRCop');
+    await waitFor(() => sent.includes('MODE #sala -b *!*@*.ejemplo.net'), 'enviado', 12000);
+    expect(sent).toEqual(expect.arrayContaining([
+      'MODE #sala +ooo ana luis pepe', 'MODE #sala +o rosa', 'MODE #sala -vv ana luis',
+      'KICK #sala pepe', 'KICK #sala ana,luis :fuera de aquí', 'KICK #sala rosa :fuera de aquí',
+      'KICK #sala pepe :Por las normas', 'MODE #sala +b *!*@casa.ejemplo.net', 'KICK #sala ana :Por las normas',
+      'MODE #sala -b *!*@casa.ejemplo.net',
+    ]));
+    expect(sent.some((l) => l.startsWith('KICK #sala pepe :pepe'))).toBe(false);
+    app.shutdown();
+    srv.close();
+  }, 30000);
+});

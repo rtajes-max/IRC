@@ -1,14 +1,16 @@
 import { MIRC_COLORS, stripFormatting } from '../core/irc/formatting';
 import type {
-  BufferType, ChannelListEntry, DccInfo, JoinPartMode, Line, NetworkConfig, NickEntry, ScriptInfo, SessionInfo, Settings, Snapshot, UiEvent,
+  BufferType, ChannelListEntry, DccInfo, JoinPartMode, Line, NetworkConfig, NickEntry, NickInfo, ScriptInfo, SessionInfo, Settings, Snapshot, UiEvent,
 } from '../core/types';
+import { parsePrefix } from '../core/chanops';
 import { $, el, key } from './dom';
 import { appendFormatted, fmtSize, nickColor, splitRelay } from './format';
 import { MenuItem, MenuOptions, hideMenu, inMenu, literal, menuFrom, showMenu } from './menu';
 import { syncDialog } from './script-dialogs';
 import { openServers } from './servers';
 import { chanCentralEvent, openChanCentral, rememberTopic } from './chancentral';
-import { openServicesEditor, profileFor, serviceBot, serviceItems, servicesLabel } from './services-ui';
+import { openServicesEditor, profileFor, serviceBot, serviceCommand, serviceItems, servicesLabel } from './services-ui';
+import { NickTarget, canModerate, nickMenuItems, nickMenuLabel, prefixName } from './nickmenu';
 import {
   AskField, askFields, askJoin, chanListError, chanListProgress, chanLists, confirmAsk, dialog, editNetwork, listSid, loadScripts, msSinceDialogClose,
   openChanList, openFkeys, openIgnore, rememberChannel, renderChanList, renderDcc,
@@ -36,8 +38,11 @@ interface Win {
   typing: HTMLElement;
   mynick: HTMLElement;
   input: HTMLTextAreaElement;
-  /** Nick marcado en la lista de usuarios. */
-  selectedNick?: string;
+  /** Nicks seleccionados en la lista de usuarios (por su clave en minúsculas). */
+  sel: Set<string>;
+  /** Nick con el foco itinerante de la lista y punto de partida de Mayús+clic / Mayús+flechas. */
+  cursor?: string;
+  anchor?: string;
   /** Posición en el historial y borrador guardado de esta caja. */
   hist: HistoryCursor;
 }
@@ -57,6 +62,7 @@ function activate(sid: string, buffer: string, focus = true): void {
   const w = ensureWin(sid, b);
   const changed = !isActive(sid, b.name);
   st.active = { sid, buffer: b.name };
+  touchMru(sid, b.name);
   b.unread = 0;
   b.highlight = false;
   w.root.classList.remove('min');
@@ -71,6 +77,30 @@ function activate(sid: string, buffer: string, focus = true): void {
   renderStatus();
   if (desktop.classList.contains('maxed')) w.log.scrollTop = w.log.scrollHeight;
   if (focus && $('find').hidden) input.focus();
+}
+
+// --------------------------------------------------------------- ventana anterior (MRU)
+
+/** Ventanas de la más reciente a la más antigua: al salir de un canal o cerrar un privado se vuelve a la anterior. */
+const mru: { sid: string; buffer: string }[] = [];
+
+function touchMru(sid: string, buffer: string): void {
+  const i = mru.findIndex((x) => x.sid === sid && key(x.buffer) === key(buffer));
+  if (i >= 0) mru.splice(i, 1);
+  mru.unshift({ sid, buffer });
+  if (mru.length > 100) mru.length = 100;
+}
+
+/**
+ * Ventana a la que volver cuando desaparece la activa: la usada más recientemente de esa misma red que siga
+ * abierta (o de cualquiera, si la red ya no existe); si no hay, la del servidor o la consola.
+ */
+function previousWindow(sid: string, gone: string): { sid: string; buffer: string } {
+  const alive = (x: { sid: string; buffer: string }) => !(x.sid === sid && key(x.buffer) === key(gone)) && !!getBuffer(x.sid, x.buffer);
+  const same = mru.find((x) => x.sid === sid && alive(x));
+  if (same) return same;
+  if (getBuffer(sid, STATUS)) return { sid, buffer: STATUS };
+  return mru.find(alive) ?? { sid: LOCAL, buffer: STATUS };
 }
 
 // --------------------------------------------------------------- ventanas
@@ -206,7 +236,7 @@ function ensureWin(sid: string, b: BufferState): Win {
   winput.spellcheck = true;
   form.append(mynick, winput);
   form.addEventListener('submit', (e) => e.preventDefault());
-  const w: Win = { sid, name: b.name, root, title, topic, log: wlog, nicks, typing, mynick, input: winput, hist: { pos: -1, draft: '' } };
+  const w: Win = { sid, name: b.name, root, title, topic, log: wlog, nicks, typing, mynick, input: winput, hist: { pos: -1, draft: '' }, sel: new Set() };
   bar.append(
     title, topic,
     mk('min', '–', 'Minimizar', () => minimizeWin(w)),
@@ -235,7 +265,7 @@ function ensureWin(sid: string, b: BufferState): Win {
   });
   root.addEventListener('mouseup', (e) => {
     const t = e.target as HTMLElement;
-    if (window.getSelection()?.isCollapsed && !t.closest('button, a, textarea, input, select')) winput.focus();
+    if (window.getSelection()?.isCollapsed && !t.closest('button, a, textarea, input, select, .nicks')) winput.focus();
     rememberWin(w); // también recoge los cambios de tamaño hechos con el tirador
   });
   bar.addEventListener('dblclick', (e) => {
@@ -402,36 +432,47 @@ function renderNicks(w: Win | undefined = winOf(st.active.sid, st.active.buffer)
   if (!w) return;
   const b = getBuffer(w.sid, w.name);
   const pane = w.nicks;
-  // Si el foco estaba en un nick, vuelve a él tras repintar (p. ej. al darle op desde su menú).
-  const focused = pane.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.nick : undefined;
+  // Si el foco estaba en la lista, vuelve al mismo nick tras repintar (p. ej. al darle op desde su menú).
+  const hadFocus = pane.contains(document.activeElement);
   pane.hidden = !b || b.type !== 'channel';
   pane.replaceChildren();
   if (!b || b.type !== 'channel') return;
-  pane.append(el('div', 'count', `${b.nicks.length} ${b.nicks.length === 1 ? 'usuario' : 'usuarios'}`));
+  const count = el('div', 'count', `${b.nicks.length} ${b.nicks.length === 1 ? 'usuario' : 'usuarios'}`);
+  count.id = `nc-${winId(w.sid, w.name).replace(/\W/g, '_')}`;
+  const list = el('div', 'nick-list');
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-multiselectable', 'true');
+  list.setAttribute('aria-label', `Usuarios de ${b.name}`);
+  list.setAttribute('aria-describedby', count.id);
+  // La selección y el foco itinerante sobreviven a los repintados mientras los nicks sigan en el canal.
+  const present = new Map(b.nicks.map((n) => [key(n.nick), n.nick]));
+  for (const k of [...w.sel]) if (!present.has(k)) w.sel.delete(k);
+  if (w.cursor && !present.has(key(w.cursor))) w.cursor = undefined;
+  if (w.anchor && !present.has(key(w.anchor))) w.anchor = undefined;
+  const cursor = key(w.cursor ?? [...w.sel].map((k) => present.get(k)).find(Boolean) ?? b.nicks[0]?.nick ?? '');
   for (const n of b.nicks) {
-    const row = el('button', 'nick-row');
-    row.type = 'button';
-    row.append(el('span', 'pfx', n.prefix[0] ?? ''), document.createTextNode(n.nick));
-    row.style.color = nickColor(n.nick);
+    const row = el('div', 'nick-row');
+    row.setAttribute('role', 'option');
     row.dataset.nick = n.nick;
-    row.title = `${n.nick} · doble clic: conversación privada · clic derecho: acciones`;
-    if (w.selectedNick && key(w.selectedNick) === key(n.nick)) row.classList.add('selected');
-    row.addEventListener('click', () => {
-      w.selectedNick = n.nick;
-      pane.querySelectorAll('.nick-row.selected').forEach((r) => r.classList.remove('selected'));
-      row.classList.add('selected');
-    });
-    row.addEventListener('dblclick', () => openQuery(w.sid, n.nick));
-    row.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      w.selectedNick = n.nick;
-      pane.querySelectorAll('.nick-row.selected').forEach((r) => r.classList.remove('selected'));
-      row.classList.add('selected');
-      void nickMenu(e.clientX, e.clientY, n.nick, w.sid, b.name, menuFrom(e, { side: 'left' }));
-    });
-    pane.append(row);
+    row.tabIndex = key(n.nick) === cursor ? 0 : -1;
+    const ignored = isIgnored(n.nick);
+    row.append(el('span', 'pfx', n.prefix[0] ?? ''), el('span', 'nick-name', n.nick));
+    if (ignored) {
+      row.classList.add('ignored');
+      const mark = el('span', 'ign-mark', '⦸');
+      mark.setAttribute('aria-hidden', 'true');
+      row.append(mark);
+    }
+    row.style.color = nickColor(n.nick);
+    const role = prefixName(n.prefix);
+    row.setAttribute('aria-label', [n.nick, role, ignored ? 'ignorado' : ''].filter(Boolean).join(', '));
+    row.title = `${n.nick}${ignored ? ' (ignorado)' : ''} · doble clic o Intro: conversación privada · clic derecho: acciones`;
+    list.append(row);
   }
-  if (focused) [...pane.querySelectorAll<HTMLElement>('.nick-row')].find((r) => key(r.dataset.nick ?? '') === key(focused))?.focus({ preventScroll: true });
+  paintSelection(w, list);
+  wireNickList(w, list);
+  pane.append(count, list);
+  if (hadFocus) list.querySelector<HTMLElement>('.nick-row[tabindex="0"]')?.focus({ preventScroll: true });
   if (b.relayed.size) {
     pane.append(el('div', 'count bridge', 'Por puentes'));
     for (const [name, network] of [...b.relayed].sort((x, y) => x[0].localeCompare(y[0]))) {
@@ -445,6 +486,162 @@ function renderNicks(w: Win | undefined = winOf(st.active.sid, st.active.buffer)
       pane.append(row);
     }
   }
+}
+
+const nickRows = (list: HTMLElement) => [...list.querySelectorAll<HTMLElement>('.nick-row[role=option]')];
+
+/** Marca la selección (aria-selected) y el foco itinerante sin repintar la lista. */
+function paintSelection(w: Win, list: HTMLElement): void {
+  const cur = key(w.cursor ?? '');
+  const rows = nickRows(list);
+  const hasCursor = rows.some((r) => key(r.dataset.nick ?? '') === cur);
+  rows.forEach((r, i) => {
+    const k = key(r.dataset.nick ?? '');
+    const on = w.sel.has(k);
+    r.setAttribute('aria-selected', String(on));
+    r.classList.toggle('selected', on);
+    r.tabIndex = (hasCursor ? k === cur : r.tabIndex === 0 || (i === 0 && !rows.some((x) => x.tabIndex === 0))) ? 0 : -1;
+  });
+}
+
+/** Lleva el foco itinerante a una fila (y opcionalmente cambia la selección). */
+function focusNick(w: Win, list: HTMLElement, row: HTMLElement): void {
+  w.cursor = row.dataset.nick;
+  paintSelection(w, list);
+  row.focus({ preventScroll: false });
+  row.scrollIntoView({ block: 'nearest' });
+}
+
+/** Selecciona desde el ancla hasta esta fila (Mayús+clic, Mayús+flechas). */
+function selectRange(w: Win, list: HTMLElement, row: HTMLElement, add = false): void {
+  const rows = nickRows(list);
+  const from = rows.findIndex((r) => key(r.dataset.nick ?? '') === key(w.anchor ?? ''));
+  const to = rows.indexOf(row);
+  const [a, z] = from < 0 ? [to, to] : [Math.min(from, to), Math.max(from, to)];
+  if (!add) w.sel.clear();
+  for (const r of rows.slice(a, z + 1)) w.sel.add(key(r.dataset.nick ?? ''));
+  if (from < 0) w.anchor = row.dataset.nick;
+}
+
+function selectOnly(w: Win, nick: string): void {
+  w.sel = new Set([key(nick)]);
+  w.anchor = nick;
+  w.cursor = nick;
+}
+
+/** Nicks seleccionados en el orden de la lista. */
+function selectedNicks(w: Win): string[] {
+  const b = getBuffer(w.sid, w.name);
+  return (b?.nicks ?? []).filter((n) => w.sel.has(key(n.nick))).map((n) => n.nick);
+}
+
+const nickTypeahead = { text: '', at: 0 };
+
+/**
+ * Lista de usuarios como listbox de selección múltiple: un clic selecciona; Ctrl+clic suma o quita; Mayús+clic
+ * selecciona un tramo; doble clic o Intro abren el privado. Con el teclado: ↑/↓, Inicio/Fin, RePág/AvPág,
+ * escribir las primeras letras, Mayús+flechas para ampliar, Ctrl+flechas para moverse sin cambiar la selección,
+ * Ctrl+Espacio para sumar o quitar y Ctrl+A para todos. Mayús+F10 o la tecla Menú abren el menú de la selección.
+ */
+function wireNickList(w: Win, list: HTMLElement): void {
+  const rowOf = (t: EventTarget | null) => (t as HTMLElement | null)?.closest<HTMLElement>('.nick-row[role=option]') ?? null;
+  list.addEventListener('mousedown', (e) => {
+    if (e.shiftKey) e.preventDefault(); // sin seleccionar texto con Mayús+clic
+  });
+  list.addEventListener('click', (e) => {
+    const row = rowOf(e.target);
+    if (!row) return;
+    const nick = row.dataset.nick ?? '';
+    if (e.shiftKey) selectRange(w, list, row, e.ctrlKey || e.metaKey);
+    else if (e.ctrlKey || e.metaKey) {
+      const k = key(nick);
+      if (w.sel.has(k)) w.sel.delete(k);
+      else w.sel.add(k);
+      w.anchor = nick;
+    } else selectOnly(w, nick);
+    focusNick(w, list, row);
+  });
+  list.addEventListener('dblclick', (e) => {
+    const row = rowOf(e.target);
+    if (row && !e.ctrlKey && !e.shiftKey) openQuery(w.sid, row.dataset.nick ?? '');
+  });
+  list.addEventListener('contextmenu', (e) => {
+    const row = rowOf(e.target);
+    if (!row) return;
+    e.preventDefault();
+    const nick = row.dataset.nick ?? '';
+    // Sobre una fila de la selección, el menú actúa sobre toda ella; si no, solo sobre ese nick.
+    if (!w.sel.has(key(nick))) selectOnly(w, nick);
+    w.cursor = nick;
+    paintSelection(w, list);
+    if (e.button === 2) row.focus({ preventScroll: true });
+    const many = selectedNicks(w);
+    // A la izquierda de la lista, a la altura de la fila: no tapa ni la fila ni a los demás usuarios.
+    const lr = list.getBoundingClientRect();
+    const rr = row.getBoundingClientRect();
+    const anchor = new DOMRect(lr.left, rr.top, lr.width, rr.height);
+    void nickMenu(e.clientX, e.clientY, many.length > 1 ? many : [nick], w.sid, w.name, menuFrom(e, { side: 'left', opener: row, anchor }));
+  });
+  list.addEventListener('keydown', (e) => {
+    const row = rowOf(e.target);
+    if (!row || e.altKey || e.metaKey) return;
+    const rows = nickRows(list);
+    const i = rows.indexOf(row);
+    const go = (n: number) => {
+      const to = rows[Math.max(0, Math.min(rows.length - 1, n))];
+      if (!to) return;
+      e.preventDefault();
+      if (e.shiftKey) selectRange(w, list, to);
+      else if (!e.ctrlKey) selectOnly(w, to.dataset.nick ?? '');
+      focusNick(w, list, to);
+    };
+    switch (e.key) {
+      case 'ArrowDown': return go(i + 1);
+      case 'ArrowUp': return go(i - 1);
+      case 'Home': return go(0);
+      case 'End': return go(rows.length - 1);
+      case 'PageDown': return go(i + 10);
+      case 'PageUp': return go(i - 10);
+      case 'Enter':
+        if (e.ctrlKey || e.shiftKey) return;
+        e.preventDefault();
+        return openQuery(w.sid, row.dataset.nick ?? '');
+      case ' ': {
+        e.preventDefault();
+        const nick = row.dataset.nick ?? '';
+        if (e.ctrlKey) {
+          const k = key(nick);
+          if (w.sel.has(k)) w.sel.delete(k);
+          else w.sel.add(k);
+          w.anchor = nick;
+        } else if (e.shiftKey) selectRange(w, list, row);
+        else selectOnly(w, nick);
+        return focusNick(w, list, row);
+      }
+    }
+    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      w.sel = new Set(rows.map((r) => key(r.dataset.nick ?? '')));
+      paintSelection(w, list);
+      return;
+    }
+    // Escribir las primeras letras de un nick lleva a él (sin contar el prefijo @, +…).
+    if (e.key.length === 1 && !e.ctrlKey && /\S/.test(e.key)) {
+      const now = performance.now();
+      nickTypeahead.text = now - nickTypeahead.at > 500 ? e.key.toLowerCase() : nickTypeahead.text + e.key.toLowerCase();
+      nickTypeahead.at = now;
+      const t = nickTypeahead.text;
+      const same = [...t].every((c) => c === t[0]);
+      const needle = same ? t[0] : t;
+      const order = [...rows.slice(i + (same || t.length === 1 ? 1 : 0)), ...rows.slice(0, i + (same || t.length === 1 ? 1 : 0))];
+      const hit = order.find((r) => (r.dataset.nick ?? '').toLowerCase().startsWith(needle));
+      if (hit) {
+        e.preventDefault();
+        selectOnly(w, hit.dataset.nick ?? '');
+        focusNick(w, list, hit);
+      }
+    }
+  });
 }
 
 interface ScriptMenuEntry {
@@ -486,72 +683,132 @@ function openQuery(sid: string, nick: string): void {
 }
 
 const isIgnored = (nick: string) => st.settings.ignore.some((m) => key(m) === key(nick));
+const isNotified = (nick: string) => (st.settings.notify ?? []).some((m) => key(m) === key(nick));
 
-async function nickMenu(x: number, y: number, nick: string, sid = st.active.sid, buffer = st.active.buffer, opts: MenuOptions = {}): Promise<void> {
-  const extra = await scriptItems(nick);
+/** Qué modos admite la red: media op (h en PREFIX) y silenciar (+q como lista en CHANMODES, no como prefijo). */
+function netModes(sid: string): { halfop: boolean; quiet: boolean } {
+  const info = sessions.get(sid)?.info;
+  const pfx = parsePrefix(info?.prefix);
+  const lists = (info?.chanmodes ?? 'beI').split(',')[0] ?? '';
+  return { halfop: pfx.modes.includes('h'), quiet: lists.includes('q') && !pfx.modes.includes('q') };
+}
+
+/**
+ * Menú de uno o varios nicks (lista de usuarios o conversación). El árbol sale de nickmenu.ts según la
+ * situación; aquí se reúnen los datos (prefijos, máquina, vetos, servicios) y se ejecutan las acciones.
+ */
+async function nickMenu(x: number, y: number, who: string | string[], sid = st.active.sid, buffer = st.active.buffer, opts: MenuOptions = {}): Promise<void> {
   const b = getBuffer(sid, buffer);
+  const s = sessions.get(sid);
+  // Con varios, tú no cuentas (no te vas a expulsar ni ignorar); si solo quedas tú y otro, es el menú de uno.
+  let names = Array.isArray(who) ? who : [who];
+  if (names.length > 1) names = names.filter((n) => key(n) !== key(s?.info.nick ?? ''));
+  if (!names.length) names = [s?.info.nick ?? ''];
+  const nick = names[0] ?? '';
   const chan = b?.type === 'channel' ? b.name : '';
-  const here = (text: string) => () => runIn(sid, buffer, text);
-  const isMe = key(sessions.get(sid)?.info.nick ?? '') === key(nick);
-  const items: MenuItem[] = [
-    ['Conversación privada', () => openQuery(sid, nick)],
-    ['Información (whois)', here(`/whois ${nick}`)],
-    ['Mencionar', () => mention(winOf(sid, buffer), nick)],
-    ['Copiar el nick', () => window.onda.invoke('clipboard:write', nick)],
-    null,
-  ];
-  if (chan) {
-    items.push(
-      ['Control en el canal', [
-        ['Dar op (@)', here(`/op ${chan} ${nick}`)],
-        ['Quitar op', here(`/deop ${chan} ${nick}`)],
-        ['Dar media op (%)', here(`/halfop ${chan} ${nick}`)],
-        ['Quitar media op', here(`/dehalfop ${chan} ${nick}`)],
-        ['Dar voz (+)', here(`/voice ${chan} ${nick}`)],
-        ['Quitar voz', here(`/devoice ${chan} ${nick}`)],
-      ]],
-      ['Expulsar y vetar', [
-        ['Expulsar', here(`/kick ${chan} ${nick}`)],
-        ['Expulsar con motivo…', ask(`Expulsar a ${nick} de ${chan}`, [{ label: 'Motivo' }], ([r]) => runIn(sid, buffer, `/kick ${chan} ${nick} ${r}`))],
-        null,
-        ['Vetar su máquina (*!*@máquina)', here(`/ban ${chan} ${nick} 2`)],
-        ['Vetar su nick (nick!*@*)', here(`/ban ${chan} ${nick}`)],
-        ['Vetar y expulsar…', ask(`Vetar y expulsar a ${nick} de ${chan}`, [{ label: 'Motivo', value: 'Vetado' }], ([r]) => runIn(sid, buffer, `/kb ${chan} ${nick} ${r}`))],
-        null,
-        ['Vetos del canal…', () => openChanCentral(sid, chan)],
-      ]],
-      [servicesLabel(sid, 'user'), serviceItems(sid, 'user', { chan, nick }, (c) => runIn(sid, buffer, c))],
-    );
-  }
-  items.push(
-    ['En la red', [
-      ['Información ampliada', here(`/whois ${nick} ${nick}`)],
-      ['¿Quién era? (whowas)', here(`/whowas ${nick}`)],
-      ['Invitar a un canal…', ask(`Invitar a ${nick}`, [{ label: 'Canal', value: chan || '#' }], ([c]) => runIn(sid, buffer, `/invite ${nick} ${c}`))],
-      ['Avisarme cuando entre o salga', here(`/notify ${nick}`)],
-      [isIgnored(nick) ? 'Dejar de ignorar' : 'Ignorar', here(`/${isIgnored(nick) ? 'unignore' : 'ignore'} ${nick}`)],
-      null,
-      ['Operador de red (IRCop)', null],
-      ['Desconectarle de la red (KILL)…', ask(`Desconectar a ${nick} de la red`, [{ label: 'Motivo' }], ([r]) => runIn(sid, buffer, `/quote KILL ${nick} :${r || 'Desconectado'}`))],
-      ['Vetarle en la red (K-line)…', ask(`Vetar a ${nick} en toda la red`, [
-        { label: 'Duración (30m, 2h, 1d… vacío = para siempre)', value: '1d' },
-        { label: 'Motivo', value: 'Vetado' },
-      ], ([d, r]) => runIn(sid, buffer, `/netban ${nick} ${d?.trim() ?? ''} ${r}`.replace(/  +/g, ' ')))],
-    ]],
-    ['CTCP', [
-      ['Ping (lag)', here(`/ctcp ${nick} PING ${Date.now()}`)],
-      ['Versión del cliente', here(`/ctcp ${nick} VERSION`)],
-      ['Hora', here(`/ctcp ${nick} TIME`)],
-    ]],
-    ['DCC', [
-      ['Enviar archivo…', () => window.onda.invoke('dcc:send', sid, nick)],
-      ['Enviar archivo (modo pasivo)…', () => window.onda.invoke('dcc:send', sid, nick, true)],
-      ['Chat directo', () => window.onda.invoke('dcc:chat', sid, nick)],
-    ]],
-  );
-  if (isMe) items.splice(0, 1);
-  if (extra.length) items.push(null, ...extra);
-  showMenu(x, y, items, { label: `Acciones para ${nick}`, ...opts });
+  const me = s?.info.nick ?? '';
+  const prefixOf = (n: string) => b?.nicks.find((x) => key(x.nick) === key(n))?.prefix ?? '';
+  const targets: NickTarget[] = names.map((n) => ({ nick: n, prefix: prefixOf(n) }));
+  const single = names.length === 1;
+  const [extra, info] = await Promise.all([
+    single ? scriptItems(nick) : Promise.resolve([] as MenuItem[]),
+    single && s && sid !== LOCAL
+      ? window.onda.invoke<NickInfo>('nick:info', sid, chan, nick).catch(() => undefined)
+      : Promise.resolve(undefined),
+  ]);
+  const here = (text: string) => runIn(sid, buffer, text);
+  const isMe = single && key(nick) === key(me);
+  const askOp = chan && s?.info.state === 'connected'
+    ? serviceCommand(sid, 'channel', /^darme op\b/i, { chan }, (c) => runIn(sid, buffer, c))
+    : undefined;
+  const userBot = serviceBot(sid, 'user');
+  const accountBot = serviceBot(sid, 'server');
+  const modes = netModes(sid);
+  const ask = (title: string, fields: AskField[], ok: string, then: (v: string[]) => void) =>
+    void askFields(title, fields, { ok }).then((v) => v && then(v));
+  const kickReason = st.settings.kickReason ?? '';
+
+  const run = (id: string, list: string[], e?: MouseEvent | KeyboardEvent): void => {
+    const one = list[0] ?? nick;
+    const many = list.join(',');
+    const who2 = list.length === 1 ? one : `${list.length} usuarios`;
+    if (id.startsWith('ctcp:')) return here(`/ctcp ${one} ${id.slice(5)}`);
+    switch (id) {
+      case 'query': return openQuery(sid, one);
+      case 'whois': return here(`/whois ${one}`);
+      case 'whoisFull': return here(`/whois ${one} ${one}`);
+      case 'whowas': return here(`/whowas ${one}`);
+      case 'mention': return mention(winOf(sid, buffer), one);
+      case 'copy': return void window.onda.invoke('clipboard:write', list.join(' '));
+      case 'ignore': {
+        // Casilla: si ya están todos ignorados, se deja de ignorarlos; si no, se ignora a los que falten.
+        const all = list.every(isIgnored);
+        for (const n of list) if (all || !isIgnored(n)) here(`/${all ? 'unignore' : 'ignore'} ${n}`);
+        return;
+      }
+      case 'notify': return here(`/notify ${isNotified(one) ? '-r ' : ''}${one}`);
+      case 'op': case 'deop': case 'voice': case 'devoice': case 'halfop': case 'dehalfop':
+        return here(`/${id} ${chan} ${list.join(' ')}`);
+      case 'kick':
+        // Mayús+clic: sin preguntar, con el motivo de Ajustes.
+        if (e?.shiftKey) return here(`/kick ${chan} ${many}`);
+        return ask(`Expulsar a ${who2} de ${chan}`, [{ label: 'Motivo', value: kickReason, placeholder: 'sin motivo' }], 'Expulsar',
+          ([r]) => here(`/kick ${chan} ${many}${r?.trim() ? ` ${r.trim()}` : ''}`));
+      case 'kickban':
+        if (e?.shiftKey) return here(`/kb ${chan} ${many}`);
+        return ask(`Vetar y expulsar a ${who2} de ${chan}`, [{ label: 'Motivo', value: kickReason || 'Vetado' }], 'Vetar y expulsar',
+          ([r]) => here(`/kb ${chan} ${many}${r?.trim() ? ` ${r.trim()}` : ''}`));
+      case 'kickBare': return here(`/quote KICK ${chan} ${one}`);
+      case 'banHost': return here(`/ban ${chan} ${info?.masks[2] ?? `${one}!*@*`}`);
+      case 'banNick': return here(`/ban ${chan} ${one}!*@*`);
+      case 'banAsk': {
+        const masks = info?.masks ?? [`${one}!*@*`];
+        return ask(`Vetar a ${one} en ${chan}`, [{ label: 'Máscara', value: masks[2] ?? masks[0], required: true, options: [...new Set([...masks, `${one}!*@*`])] }],
+          'Vetar', ([m]) => m?.trim() && here(`/ban ${chan} ${m.trim()}`));
+      }
+      case 'unban': return here(`/ub ${chan} ${(info?.bans.length ? info.bans : [one]).join(' ')}`);
+      case 'quiet': return here(`/mode ${chan} +q ${info?.masks[2] ?? `${one}!*@*`}`);
+      case 'banList': return runAction('banList');
+      case 'askOp': return askOp?.run();
+      case 'invite':
+        return ask(`Invitar a ${one}`, [{ label: 'Canal', value: chan || '#', required: true }], 'Invitar', ([c]) => here(`/invite ${one} ${c}`));
+      case 'dccSend': return void window.onda.invoke('dcc:send', sid, one);
+      case 'dccSendPassive': return void window.onda.invoke('dcc:send', sid, one, true);
+      case 'dccChat': return void window.onda.invoke('dcc:chat', sid, one);
+      case 'kill':
+        return ask(`Desconectar a ${one} de la red`, [{ label: 'Motivo', value: 'Desconectado' }], 'Desconectarle',
+          ([r]) => here(`/quote KILL ${one} :${r || 'Desconectado'}`));
+      case 'kline':
+        return ask(`Vetar a ${one} en toda la red`, [
+          { label: 'Duración (30m, 2h, 1d… vacío = para siempre)', value: '1d' },
+          { label: 'Motivo', value: 'Vetado' },
+        ], 'Vetarle en la red', ([d, r]) => here(`/netban ${one} ${d?.trim() ?? ''} ${r}`.replace(/  +/g, ' ')));
+      case 'nick': return nickDialog();
+      case 'away': return toggleAway();
+    }
+  };
+
+  const ctx = {
+    run,
+    targets,
+    me,
+    chan: chan ? { name: chan, myPrefix: prefixOf(me), halfop: modes.halfop, quiet: modes.quiet, bans: info?.bans ?? [] } : undefined,
+    userhost: info?.userhost,
+    masks: info?.masks,
+    ignored: names.every(isIgnored),
+    notify: isNotified(nick),
+    away: !!s?.info.away,
+    ircop: /[oO]/.test(s?.info.umodes ?? ''),
+    askOp: askOp?.bot,
+    services: chan && userBot && profileFor(sid).user.trim() && !isMe
+      ? { bot: userBot, items: () => serviceItems(sid, 'user', { chan, nick }, (c) => runIn(sid, buffer, c), { customize: false }) }
+      : undefined,
+    account: isMe && s?.info.state === 'connected' && accountBot && profileFor(sid).server.trim()
+      ? { bot: accountBot, items: () => serviceItems(sid, 'server', {}, (c) => runIn(sid, STATUS, c), { customize: false }) }
+      : undefined,
+    scripts: extra,
+  };
+  showMenu(x, y, nickMenuItems(ctx), { label: nickMenuLabel(ctx), ...opts });
 }
 
 // ------------------------------------------------- menús de las ventanas
@@ -741,7 +998,14 @@ function lineRow(b: BufferState, line: Line): HTMLElement {
       tag.dataset.net = relay.network.toLowerCase();
       nick.append(tag);
     } else {
-      nick.title = `${line.nick} · doble clic: conversación privada · clic derecho: acciones`;
+      nick.title = `${line.nick} · doble clic: conversación privada · Mayús+clic: mencionar · clic derecho: acciones`;
+      // Mayús+clic: mencionar (pone «ana: » al principio de la caja sin borrar el borrador).
+      nick.addEventListener('click', (e) => {
+        if (!e.shiftKey || e.ctrlKey || e.altKey) return;
+        e.preventDefault();
+        window.getSelection()?.removeAllRanges();
+        mention(winOf(st.active.sid, st.active.buffer), line.nick!);
+      });
       nick.addEventListener('dblclick', (e) => {
         e.stopPropagation();
         openQuery(st.active.sid, line.nick!);
@@ -813,7 +1077,8 @@ function onUi(ev: UiEvent): void {
   switch (ev.type) {
     case 'session': {
       const before = sessions.get(ev.sid)?.info;
-      ensureSession({ sid: ev.sid, name: ev.name, state: ev.state, nick: ev.nick, lag: ev.lag, away: ev.away, services: ev.services, network: ev.network });
+      const { type: _type, ...info } = ev;
+      ensureSession(info);
       renderStatus();
       // Un cambio que solo afecta al lag no necesita redibujar nada más.
       if (before && before.state === ev.state && before.nick === ev.nick && before.name === ev.name && before.network === ev.network) break;
@@ -824,8 +1089,10 @@ function onUi(ev: UiEvent): void {
     case 'session:remove':
       for (const w of [...wins.values()]) if (w.sid === ev.sid) removeWin(w.sid, w.name);
       sessions.delete(ev.sid);
-      if (st.active.sid === ev.sid) activate(LOCAL, STATUS);
-      else renderTree();
+      if (st.active.sid === ev.sid) {
+        const to = previousWindow(ev.sid, STATUS);
+        activate(to.sid, to.buffer);
+      } else renderTree();
       break;
     case 'buffer:add':
       ensureWin(ev.sid, getBuffer(ev.sid, ev.buffer, ev.bufferType)!);
@@ -838,8 +1105,11 @@ function onUi(ev: UiEvent): void {
     case 'buffer:remove':
       removeWin(ev.sid, ev.buffer);
       sessions.get(ev.sid)?.buffers.delete(key(ev.buffer));
-      if (isActive(ev.sid, ev.buffer)) activate(ev.sid, STATUS);
-      else renderTree();
+      // Al salir de un canal o cerrar un privado (desde el menú, Ctrl+W, la × o /part), vuelve a la ventana anterior.
+      if (isActive(ev.sid, ev.buffer)) {
+        const to = previousWindow(ev.sid, ev.buffer);
+        activate(to.sid, to.buffer);
+      } else renderTree();
       if (listSid === ev.sid && dialog('dlg-list').open) renderChanList();
       break;
     case 'buffer:clear': {
@@ -939,6 +1209,11 @@ function onUi(ev: UiEvent): void {
     case 'dialog':
       syncDialog(ev.name, ev.view);
       break;
+    case 'lastban': {
+      const b = getBuffer(ev.sid, ev.channel);
+      if (b) b.lastBan = ev.mask ?? undefined;
+      break;
+    }
     case 'chanlist:open':
       openChanList(ev.sid, true);
       break;
@@ -1456,6 +1731,10 @@ const ACTIONS: Record<string, (arg?: string, e?: MouseEvent | KeyboardEvent) => 
     $('cc-tabs').querySelector<HTMLElement>('.cc-tab')?.focus();
   },
   invite: () => inviteDialog(),
+  unbanLast: () => {
+    const b = activeBuffer();
+    if (b?.type === 'channel') runIn(st.active.sid, b.name, `/ub ${b.name}`);
+  },
   chanJoinParts: (m) => {
     const b = activeBuffer();
     if (b?.type !== 'channel') return;
@@ -1555,6 +1834,8 @@ function barContext(): BarContext {
     chan: chan ? {
       name: chan.name,
       joinParts: st.settings.joinPartsByChannel?.[chanKey(sid, chan.name)] ?? null,
+      lastBan: chan.lastBan,
+      op: canModerate(chan.nicks.find((n) => key(n.nick) === key(sessions.get(sid)?.info.nick ?? ''))?.prefix ?? ''),
       services: profileFor(sid).channel.trim() && chanBot
         ? { bot: chanBot, items: () => serviceItems(sid, 'channel', { chan: chan.name }, (c) => runIn(sid, chan.name, c)) }
         : undefined,
@@ -1744,7 +2025,7 @@ const ZONES: { box: () => HTMLElement | null; target: (box: HTMLElement) => HTML
   { box: () => $('switchbar'), target: (z) => z.querySelector<HTMLElement>('.sw.active') ?? z.querySelector<HTMLElement>('.sw') },
   { box: () => $('tree'), target: (z) => z.querySelector<HTMLElement>('.item.active') ?? z.querySelector<HTMLElement>('.item') },
   { box: () => document.querySelector<HTMLElement>('.win.active .log'), target: (z) => (z.hasAttribute('tabindex') ? z : null) },
-  { box: () => document.querySelector<HTMLElement>('.win.active .nicks'), target: (z) => z.querySelector<HTMLElement>('.nick-row.selected') ?? z.querySelector<HTMLElement>('.nick-row') },
+  { box: () => document.querySelector<HTMLElement>('.win.active .nicks'), target: (z) => z.querySelector<HTMLElement>('.nick-row[tabindex="0"]') ?? z.querySelector<HTMLElement>('.nick-row') },
   { box: () => document.querySelector<HTMLElement>('.win.active .input-form'), target: (z) => z.querySelector<HTMLElement>('.input') },
   { box: () => $('statusbar'), target: (z) => [...z.querySelectorAll<HTMLElement>('button')].find((b) => b.getClientRects().length) ?? null },
 ];
@@ -1933,11 +2214,13 @@ async function start(): Promise<void> {
   local.buffers.set(STATUS, welcome);
   ensureWin(LOCAL, welcome);
   for (const s of snap.sessions) {
-    const st = ensureSession({ sid: s.sid, name: s.name, state: s.state, nick: s.nick, lag: s.lag, away: s.away, services: s.services, network: s.network });
-    for (const b of s.buffers) {
+    const { buffers, ...info } = s;
+    const st = ensureSession(info);
+    for (const b of buffers) {
       const buf = getBuffer(st.info.sid, b.name, b.type)!;
       buf.topic = b.topic;
       buf.nicks = b.nicks;
+      buf.lastBan = b.lastBan;
       ensureWin(st.info.sid, buf);
     }
   }

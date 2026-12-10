@@ -324,10 +324,15 @@ body.status-top #statusbar { border-top: 0; border-bottom: 1px solid var(--btn-e
 .win .nicks[hidden] { display: none; }
 .nicks .count { padding: 2px 8px 6px; color: var(--muted); font-size: 0.86em; }
 .nicks .count.bridge { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border); }
-.nick-row { display: block; width: 100%; padding: 2px 8px; border-color: transparent; background: none; box-shadow: none; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 7px; }
+.nick-row { display: block; width: 100%; padding: 2px 8px; border: 1px solid transparent; cursor: default; user-select: none; border-color: transparent; background: none; box-shadow: none; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 7px; }
 .nick-row:hover { border-color: var(--btn-edge); background: linear-gradient(var(--btn-top), var(--btn-bottom)); box-shadow: var(--raise); filter: none; }
 .nick-row.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .nick-row .pfx { display: inline-block; width: 1em; color: var(--join); font-weight: 700; }
+.nick-row[role=option]:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.nick-row.selected:focus-visible { outline-color: var(--accent-deep, var(--accent)); }
+/* Nick ignorado: atenuado y con ⦸ (el lector lo oye como «ignorado» en su nombre). */
+.nick-row.ignored .nick-name { opacity: 0.55; text-decoration: line-through; }
+.nick-row .ign-mark { margin-left: 4px; color: var(--muted); }
 .nick-row.relayed { color: var(--text); }
 .nick-row.relayed .net-tag { font-size: 0.72em; }
 

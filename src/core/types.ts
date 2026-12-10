@@ -60,6 +60,8 @@ export interface Settings {
   services: Record<string, ServiceProfile>;
   /** Comandos asignados a las teclas de función (F1…F12). */
   fkeys: Record<string, string>;
+  /** Motivo de expulsión por defecto (vacío: el KICK va sin motivo). */
+  kickReason?: string;
 }
 
 export type JoinPartMode = 'all' | 'talkers' | 'none';
@@ -93,6 +95,14 @@ export interface NickEntry {
   prefix: string;
 }
 
+/** Lo que el menú de un nick necesita saber de él: su máquina, las máscaras para vetarle y los vetos que le afectan. */
+export interface NickInfo {
+  userhost?: string;
+  /** Máscaras de veto de tipo 0 a 4 (2 = *!*@máquina). */
+  masks: string[];
+  bans: string[];
+}
+
 export interface SessionInfo {
   sid: string;
   name: string;
@@ -105,6 +115,11 @@ export interface SessionInfo {
   services?: string;
   /** Nombre de la red según el servidor (NETWORK), si lo da. */
   network?: string;
+  /** Modos de usuario propios («iow»…): con «o» eres operador de red. */
+  umodes?: string;
+  /** ISUPPORT PREFIX («(qaohv)~&@%+») y CHANMODES («beI,k,l,imnpst»), para saber qué modos admite la red. */
+  prefix?: string;
+  chanmodes?: string;
 }
 
 export interface DccInfo {
@@ -170,11 +185,12 @@ export type UiEvent =
   | { type: 'chancentral:open'; sid: string; channel: string }
   | { type: 'chanmodes'; sid: string; channel: string; modes: Record<string, string> }
   | { type: 'modelist'; sid: string; channel: string; mode: string; entries: ModeListEntry[]; error?: string }
+  | { type: 'lastban'; sid: string; channel: string; mask: string | null }
   | { type: 'scripts' }
   | { type: 'settings'; settings: Settings };
 
 export interface Snapshot {
-  sessions: (SessionInfo & { buffers: { name: string; type: BufferType; topic: string; nicks: NickEntry[] }[] })[];
+  sessions: (SessionInfo & { buffers: { name: string; type: BufferType; topic: string; nicks: NickEntry[]; lastBan?: string }[] })[];
   settings: Settings;
   networks: NetworkConfig[];
   dccs: DccInfo[];
