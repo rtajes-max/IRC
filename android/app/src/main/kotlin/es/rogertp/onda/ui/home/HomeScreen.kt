@@ -19,6 +19,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -50,6 +51,10 @@ data class HomeState(
     val version: String = "",
     /** Hora actual; se pasa para que las capturas de prueba salgan siempre igual. */
     val now: Long = System.currentTimeMillis(),
+    /** Android no deja enseñar avisos (falta el permiso o están apagados en los ajustes del sistema). */
+    val notificationsBlocked: Boolean = false,
+    /** El ahorro de batería puede cortar la conexión con la pantalla apagada. */
+    val batteryLimited: Boolean = false,
 ) {
     val unread: Int get() = chats.sumOf { if (it.muted) it.mentions else it.unread }
     val nick: String get() = networks.firstOrNull { it.nick.isNotEmpty() }?.nick ?: settings.nick
@@ -69,6 +74,8 @@ interface HomeActions {
     fun editNetwork(id: String) {}
     fun setMuted(id: BufferId, muted: Boolean) {}
     fun closeChat(id: BufferId) {}
+    fun allowNotifications() {}
+    fun removeBatteryLimit() {}
 }
 
 object NoHomeActions : HomeActions
@@ -137,10 +144,16 @@ fun HomeTabContent(
     onTab: (HomeTab) -> Unit,
     modifier: Modifier = Modifier,
     selected: BufferId? = null,
+    /** Hay barra lateral (tabletas y móviles apaisados): el logotipo ya está en ella. */
+    withRail: Boolean = false,
 ) {
-    when (tab) {
-        HomeTab.CHATS -> ChatsTab(state, actions, onExplore = { onTab(HomeTab.EXPLORE) }, modifier = modifier, selected = selected)
-        HomeTab.EXPLORE -> ExploreTab(state, actions, modifier = modifier)
-        HomeTab.ME -> MeTab(state, actions, modifier = modifier)
+    // Cada pestaña recuerda dónde estaba (lista, búsqueda…) aunque se pase por las otras.
+    val holder = rememberSaveableStateHolder()
+    holder.SaveableStateProvider(tab.name) {
+        when (tab) {
+            HomeTab.CHATS -> ChatsTab(state, actions, onExplore = { onTab(HomeTab.EXPLORE) }, modifier = modifier, selected = selected, logo = !withRail)
+            HomeTab.EXPLORE -> ExploreTab(state, actions, modifier = modifier)
+            HomeTab.ME -> MeTab(state, actions, modifier = modifier)
+        }
     }
 }

@@ -246,4 +246,32 @@
     <string name="mantener_conexion">Seguir conectado con la app cerrada</string>
     <string name="mantener_conexion_explicacion">Verás un aviso fijo mientras Onda siga conectada.</string>
     <string name="version_app">Onda IRC %1$s</string>
+
+    <!-- Avisos y conexión en segundo plano -->
+    <string name="avisos_mensajes">Menciones y privados</string>
+    <string name="avisos_mensajes_desc">Cuando alguien te nombra en un canal o te escribe por privado.</string>
+    <string name="avisos_conexion">Conexión en segundo plano</string>
+    <string name="avisos_conexion_desc">Aviso fijo mientras Onda sigue conectada al chat con la app cerrada.</string>
+    <string name="servicio_conectado_a">Conectado a %1$s</string>
+    <plurals name="servicio_conectado_redes">
+        <item quantity="one">Conectado a %1$d red</item>
+        <item quantity="other">Conectado a %1$d redes</item>
+    </plurals>
+    <string name="servicio_conectando">Conectando…</string>
+    <string name="servicio_sin_conexion">Sin conexión. Se volverá a intentar sola.</string>
+    <string name="servicio_abrir">Toca para abrir tus chats</string>
+    <string name="marcar_leido">Marcar como leído</string>
+    <string name="escribe_respuesta">Escribe tu respuesta</string>
+
+    <!-- Tabletas -->
+    <string name="elige_chat">Elige un chat</string>
+    <string name="elige_chat_texto">Aquí verás la conversación que abras en la lista.</string>
+
+    <!-- Ajustes que dependen de Android -->
+    <string name="avisos_apagados">Los avisos están apagados</string>
+    <string name="avisos_apagados_explicacion">Toca aquí para que Onda pueda avisarte.</string>
+    <string name="limite_bateria">Quitar el límite de batería</string>
+    <string name="limite_bateria_explicacion">Así Android no corta el chat con la pantalla apagada.</string>
+    <string name="red_anadida">Red añadida: conectando con %1$s…</string>
+    <string name="red_ya_guardada">Ya tenías %1$s: conectando…</string>
 </resources>

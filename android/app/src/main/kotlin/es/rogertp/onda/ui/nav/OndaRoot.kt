@@ -1,0 +1,496 @@
+package es.rogertp.onda.ui.nav
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import es.rogertp.onda.R
+import es.rogertp.onda.core.engine.ChatEngine
+import es.rogertp.onda.core.engine.EngineEvent
+import es.rogertp.onda.core.model.AppConfig
+import es.rogertp.onda.core.model.BufferId
+import es.rogertp.onda.core.model.Catalog
+import es.rogertp.onda.core.model.Settings
+import es.rogertp.onda.ui.chat.ChatActions
+import es.rogertp.onda.ui.chat.ChatScreen
+import es.rogertp.onda.ui.chat.ChatSheet
+import es.rogertp.onda.ui.components.EmptyState
+import es.rogertp.onda.ui.components.OndaLogo
+import es.rogertp.onda.ui.home.HomeActions
+import es.rogertp.onda.ui.home.HomeRail
+import es.rogertp.onda.ui.home.HomeScreen
+import es.rogertp.onda.ui.home.HomeState
+import es.rogertp.onda.ui.home.HomeTab
+import es.rogertp.onda.ui.home.HomeTabContent
+import es.rogertp.onda.ui.network.NetworkEditorScreen
+import es.rogertp.onda.ui.sheets.NetworkPickerSheet
+import es.rogertp.onda.ui.theme.OndaTheme
+import es.rogertp.onda.ui.welcome.WelcomeScreen
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+
+/** Ancho a partir del cual hay sitio para la barra lateral en vez de la inferior. */
+private val RAIL_WIDTH = 600.dp
+
+/** Ancho y alto a partir de los cuales caben la lista de chats y la conversación a la vez (tabletas). */
+private val TWO_PANE_WIDTH = 840.dp
+private val TWO_PANE_HEIGHT = 480.dp
+
+/** Dónde está el usuario dentro de la app. */
+private sealed interface Dest {
+    val depth: Int
+    val key: String
+
+    data object Home : Dest {
+        override val depth = 0
+        override val key = "inicio"
+    }
+
+    data class Chat(val id: BufferId) : Dest {
+        override val depth = 1
+        override val key = "chat:$id"
+    }
+
+    /** [network] vacío = red nueva. */
+    data class Editor(val network: String) : Dest {
+        override val depth = 2
+        override val key = "red:$network"
+    }
+}
+
+/**
+ * La app entera: bienvenida la primera vez y, después, los chats. En móviles se ve una pantalla cada vez;
+ * en tabletas, la lista y la conversación a la vez.
+ */
+@Composable
+fun OndaRoot(
+    engine: ChatEngine,
+    version: String,
+    openRequest: MutableStateFlow<BufferId?>,
+    onDark: (Boolean) -> Unit = {},
+) {
+    val loaded by engine.loaded.collectAsStateWithLifecycle()
+    val config by engine.config.collectAsStateWithLifecycle()
+    OndaTheme(config.settings.theme, config.settings.dynamicColor) {
+        val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        LaunchedEffect(dark) { onDark(dark) }
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            if (loaded) {
+                Crossfade(config.onboarded, animationSpec = tween(250), label = "arranque") { onboarded ->
+                    if (onboarded) {
+                        Main(engine, config, version, openRequest)
+                    } else {
+                        WelcomeScreen(onStart = { nick, network -> engine.completeOnboarding(nick, network) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Main(engine: ChatEngine, config: AppConfig, version: String, openRequest: MutableStateFlow<BufferId?>) {
+    var tab by rememberSaveable { mutableStateOf(HomeTab.CHATS) }
+    var chatKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var editor by rememberSaveable { mutableStateOf<String?>(null) }
+    var picking by rememberSaveable { mutableStateOf(false) }
+    var sheetRequest by remember { mutableStateOf<ChatSheet?>(null) }
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val chat = remember(chatKey) { chatKey?.let { BufferId.parse(it) } }
+
+    val chats by engine.chats.collectAsStateWithLifecycle()
+    val networks by engine.networks.collectAsStateWithLifecycle()
+    val lists by engine.channelLists.collectAsStateWithLifecycle()
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(30_000)
+            value = System.currentTimeMillis()
+        }
+    }
+    val gate = rememberSystemGate()
+
+    // Se ha tocado el aviso de un chat.
+    val request by openRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(request) {
+        val id = request ?: return@LaunchedEffect
+        chatKey = id.toString()
+        editor = null
+        picking = false
+        openRequest.value = null
+    }
+
+    LaunchedEffect(engine) {
+        engine.events.collect { event ->
+            when (event) {
+                is EngineEvent.OpenChat -> {
+                    chatKey = event.buffer.toString()
+                    editor = null
+                }
+                is EngineEvent.Renamed -> if (chatKey == event.from.toString()) chatKey = event.to.toString()
+                is EngineEvent.ShowWhois -> sheetRequest = ChatSheet.User(event.nick)
+                is EngineEvent.Message -> launch { snackbar.showSnackbar(event.text) }
+                else -> Unit
+            }
+        }
+    }
+
+    val gateNow by rememberUpdatedState(gate)
+    val actions = remember(engine) {
+        object : HomeActions {
+            override fun openChat(id: BufferId) {
+                chatKey = id.toString()
+            }
+
+            override fun newChat(network: String, target: String) {
+                engine.openTarget(network, target)
+            }
+
+            override fun openConsole(network: String) {
+                chatKey = BufferId.status(network).toString()
+            }
+
+            override fun connect(network: String) {
+                engine.connect(network)
+            }
+
+            override fun disconnect(network: String) {
+                engine.disconnect(network)
+            }
+
+            override fun requestList(network: String) {
+                engine.requestList(network)
+            }
+
+            override fun updateSettings(change: (Settings) -> Settings) {
+                engine.updateSettings(change)
+            }
+
+            override fun setNick(nick: String) {
+                engine.setNick(nick)
+            }
+
+            override fun setAway(away: Boolean) {
+                engine.setAway(away)
+            }
+
+            override fun addNetwork() {
+                picking = true
+            }
+
+            override fun editNetwork(id: String) {
+                editor = id
+            }
+
+            override fun setMuted(id: BufferId, muted: Boolean) {
+                engine.setMuted(id, muted)
+            }
+
+            override fun closeChat(id: BufferId) {
+                engine.closeChat(id)
+                if (chatKey == id.toString()) chatKey = null
+            }
+
+            override fun allowNotifications() = gateNow.allowNotifications()
+
+            override fun removeBatteryLimit() = gateNow.removeBatteryLimit()
+        }
+    }
+
+    val state = HomeState(
+        chats = chats,
+        networks = networks,
+        configs = config.networks,
+        settings = config.settings,
+        lists = lists,
+        version = version,
+        now = now,
+        notificationsBlocked = gate.notificationsBlocked,
+        batteryLimited = gate.batteryLimited,
+    )
+    val holder = rememberSaveableStateHolder()
+
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+        val twoPane = maxWidth >= TWO_PANE_WIDTH && maxHeight >= TWO_PANE_HEIGHT
+        val rail = maxWidth >= RAIL_WIDTH
+        val listWidth = (maxWidth * 0.36f).coerceIn(320.dp, 420.dp)
+
+        val chatPane: @Composable (BufferId, (() -> Unit)?) -> Unit = { id, onBack ->
+            ChatPane(
+                engine = engine,
+                id = id,
+                settings = config.settings,
+                onBack = onBack,
+                onGone = { if (chatKey == id.toString()) chatKey = null },
+                sheetRequest = sheetRequest,
+                onSheetShown = { sheetRequest = null },
+            )
+        }
+        val editorPane: @Composable (String) -> Unit = { id ->
+            EditorPane(engine, config, id, onDone = { editor = null })
+        }
+
+        if (twoPane) {
+            BackHandler(enabled = editor != null) { editor = null }
+            BackHandler(enabled = editor == null && tab != HomeTab.CHATS) { tab = HomeTab.CHATS }
+            Row(Modifier.fillMaxSize()) {
+                HomeRail(tab, state.unread, onTab = { tab = it })
+                Box(Modifier.width(listWidth).fillMaxHeight()) {
+                    holder.SaveableStateProvider(Dest.Home.key) {
+                        HomeTabContent(tab, state, actions, onTab = { tab = it }, selected = chat, withRail = true)
+                    }
+                }
+                VerticalDivider()
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    val shown = editor
+                    when {
+                        shown != null -> holder.SaveableStateProvider(Dest.Editor(shown).key) { editorPane(shown) }
+                        chat != null -> holder.SaveableStateProvider(Dest.Chat(chat).key) { chatPane(chat, null) }
+                        else -> EmptyState(
+                            title = stringResource(R.string.elige_chat),
+                            text = stringResource(R.string.elige_chat_texto),
+                            modifier = Modifier.align(Alignment.Center),
+                            art = { OndaLogo(72.dp) },
+                        )
+                    }
+                }
+            }
+        } else {
+            val shown = editor
+            val dest: Dest = when {
+                shown != null -> Dest.Editor(shown)
+                chat != null -> Dest.Chat(chat)
+                else -> Dest.Home
+            }
+            BackHandler(enabled = dest is Dest.Editor) { editor = null }
+            BackHandler(enabled = dest is Dest.Chat) { chatKey = null }
+            BackHandler(enabled = dest is Dest.Home && tab != HomeTab.CHATS) { tab = HomeTab.CHATS }
+            Row(Modifier.fillMaxSize()) {
+                if (rail) {
+                    HomeRail(
+                        tab,
+                        state.unread,
+                        onTab = {
+                            tab = it
+                            chatKey = null
+                            editor = null
+                        },
+                    )
+                }
+                AnimatedContent(
+                    targetState = dest,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    transitionSpec = {
+                        // Entrar en un chat avanza hacia la derecha; volver, hacia la izquierda. Corto, para no hacer esperar.
+                        val sign = if (targetState.depth >= initialState.depth) 1 else -1
+                        (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it * sign / 6 } + fadeIn(tween(180)))
+                            .togetherWith(slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it * sign / 6 } + fadeOut(tween(110)))
+                    },
+                    label = "pantalla",
+                ) { d ->
+                    holder.SaveableStateProvider(d.key) {
+                        when (d) {
+                            Dest.Home -> if (rail) {
+                                HomeTabContent(tab, state, actions, onTab = { tab = it }, withRail = true)
+                            } else {
+                                HomeScreen(state, actions, tab, onTab = { tab = it })
+                            }
+                            is Dest.Chat -> chatPane(d.id) { chatKey = null }
+                            is Dest.Editor -> editorPane(d.network)
+                        }
+                    }
+                }
+            }
+        }
+
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 84.dp))
+    }
+
+    if (picking) {
+        NetworkPickerSheet(
+            onPick = { net ->
+                picking = false
+                val existing = config.networks.firstOrNull { it.host.equals(net.host, ignoreCase = true) }
+                if (existing != null) engine.connect(existing.id) else engine.saveNetwork(Catalog.config(net, config.networks.map { it.id }))
+                val text = context.getString(if (existing != null) R.string.red_ya_guardada else R.string.red_anadida, net.name)
+                scope.launch { snackbar.showSnackbar(text) }
+            },
+            onCustom = {
+                picking = false
+                editor = ""
+            },
+            onDismiss = { picking = false },
+        )
+    }
+}
+
+/** Una conversación abierta: mientras está a la vista, sus mensajes se dan por leídos. */
+@Composable
+private fun ChatPane(
+    engine: ChatEngine,
+    id: BufferId,
+    settings: Settings,
+    onBack: (() -> Unit)?,
+    onGone: () -> Unit,
+    sheetRequest: ChatSheet?,
+    onSheetShown: () -> Unit,
+) {
+    val state by engine.buffer(id).collectAsStateWithLifecycle()
+    val whois by engine.whois.collectAsStateWithLifecycle()
+    val gone by rememberUpdatedState(onGone)
+    val actions = remember(engine, id) { EngineChatActions(engine, id) { gone() } }
+    val ignored = remember(settings.ignore) { settings.ignore.mapTo(HashSet()) { it.lowercase() } }
+
+    LifecycleStartEffect(engine, id) {
+        engine.setActive(id)
+        onStopOrDispose { engine.clearActive(id) }
+    }
+
+    val current = state
+    if (current == null) {
+        // El chat puede tardar un instante en existir (recién abierto) o haber desaparecido (cerrado, red borrada).
+        LaunchedEffect(id) {
+            delay(700)
+            if (engine.buffer(id).value == null) gone()
+        }
+        Box(Modifier.fillMaxSize())
+    } else {
+        ChatScreen(
+            state = current,
+            settings = settings,
+            actions = actions,
+            whois = whois,
+            ignored = ignored,
+            initialDraft = remember(id) { engine.draft(id) },
+            onBack = onBack,
+            sheetRequest = sheetRequest,
+            onSheetRequestHandled = onSheetShown,
+        )
+    }
+}
+
+@Composable
+private fun EditorPane(engine: ChatEngine, config: AppConfig, id: String, onDone: () -> Unit) {
+    val initial = remember(id) { config.networks.firstOrNull { it.id == id } }
+    NetworkEditorScreen(
+        initial = initial,
+        takenIds = config.networks.map { it.id },
+        onSave = {
+            engine.saveNetwork(it)
+            onDone()
+        },
+        onBack = onDone,
+        onDelete = if (initial == null) {
+            null
+        } else {
+            {
+                engine.removeNetwork(id)
+                onDone()
+            }
+        },
+    )
+}
+
+/** Lo que se hace desde una conversación, traducido a órdenes para el motor. */
+private class EngineChatActions(private val engine: ChatEngine, private val id: BufferId, private val onClosed: () -> Unit) : ChatActions {
+    override fun send(text: String) {
+        engine.send(id, text)
+    }
+
+    override fun saveDraft(text: String) = engine.saveDraft(id, text)
+
+    override fun openQuery(nick: String) {
+        engine.openQuery(id.network, nick)
+    }
+
+    override fun requestWhois(nick: String) {
+        engine.requestWhois(id.network, nick)
+    }
+
+    override fun setOp(nick: String, on: Boolean) {
+        engine.setOp(id, nick, on)
+    }
+
+    override fun setVoice(nick: String, on: Boolean) {
+        engine.setVoice(id, nick, on)
+    }
+
+    override fun kick(nick: String, reason: String) {
+        engine.kick(id, nick, reason)
+    }
+
+    override fun ban(nick: String, kick: Boolean) {
+        engine.ban(id, nick, kick)
+    }
+
+    override fun setIgnored(nick: String, on: Boolean) {
+        engine.setIgnored(nick, on)
+    }
+
+    override fun joinChannel(name: String) {
+        engine.openTarget(id.network, name)
+    }
+
+    override fun rejoin() {
+        engine.rejoin(id)
+    }
+
+    override fun leave() {
+        engine.closeChat(id)
+        onClosed()
+    }
+
+    override fun setMuted(on: Boolean) {
+        engine.setMuted(id, on)
+    }
+
+    override fun reconnect() {
+        engine.connect(id.network)
+    }
+}

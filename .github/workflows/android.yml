@@ -1,0 +1,49 @@
+name: Android
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+permissions:
+  contents: read
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Pruebas del motor IRC
+        run: ./gradlew :core:test
+      - name: Pruebas de la app (pantallas y recorrido completo)
+        run: ./gradlew :app:testDebugUnitTest
+      - name: APK de pruebas (optimizado)
+        run: ./gradlew :app:assembleBeta
+      - name: Guardar el APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: onda-android-beta
+          path: android/app/build/outputs/apk/beta/*.apk
+          if-no-files-found: error
+      - name: Guardar las capturas de las pantallas
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: capturas-android
+          path: android/app/build/capturas
+          if-no-files-found: ignore

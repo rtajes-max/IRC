@@ -86,6 +86,8 @@ data class NetworkStatus(
     val error: String = "",
     /** La red ofrece historial (al volver se recuperan los mensajes perdidos). */
     val hasHistory: Boolean = false,
+    /** El usuario quiere esta red conectada (aunque ahora mismo no lo esté y se esté reintentando). */
+    val wanted: Boolean = false,
 )
 
 enum class BufferKind { STATUS, CHANNEL, QUERY }

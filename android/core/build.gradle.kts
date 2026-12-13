@@ -3,6 +3,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.kotlin.serialization)
+    // El servidor IRC de mentira se comparte con las pruebas de la app.
+    `java-test-fixtures`
 }
 
 // El núcleo es Kotlin puro (sin Android) para poder probarlo en la JVM,

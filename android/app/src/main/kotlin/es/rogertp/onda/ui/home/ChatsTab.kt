@@ -98,6 +98,8 @@ fun ChatsTab(
     modifier: Modifier = Modifier,
     selected: BufferId? = null,
     initialNewChat: Boolean = false,
+    /** El logotipo junto al título (sobra cuando ya está en la barra lateral de las tabletas). */
+    logo: Boolean = true,
 ) {
     var newChat by rememberSaveable { mutableStateOf(initialNewChat) }
     var options by remember { mutableStateOf<ChatSummary?>(null) }
@@ -108,8 +110,10 @@ fun ChatsTab(
         TopAppBar(
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OndaLogo(30.dp)
-                    Spacer(Modifier.width(10.dp))
+                    if (logo) {
+                        OndaLogo(30.dp)
+                        Spacer(Modifier.width(10.dp))
+                    }
                     Text(stringResource(R.string.tab_chats), fontWeight = FontWeight.SemiBold)
                 }
             },

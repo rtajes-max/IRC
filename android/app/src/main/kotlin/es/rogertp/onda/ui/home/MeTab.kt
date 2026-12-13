@@ -24,6 +24,8 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -204,6 +206,15 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
 
             SectionTitle(stringResource(R.string.avisos))
             SectionCard {
+                if (state.notificationsBlocked && (s.notifyMentions || s.notifyPrivates)) {
+                    SettingRow(
+                        title = stringResource(R.string.avisos_apagados),
+                        subtitle = stringResource(R.string.avisos_apagados_explicacion),
+                        subtitleColor = MaterialTheme.colorScheme.error,
+                        icon = Icons.Rounded.NotificationsOff,
+                        onClick = { actions.allowNotifications() },
+                    )
+                }
                 SettingRow(
                     title = stringResource(R.string.avisar_menciones),
                     subtitle = stringResource(R.string.avisar_menciones_explicacion),
@@ -224,6 +235,14 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
                     onClick = { actions.updateSettings { it.copy(keepConnected = !it.keepConnected) } },
                     trailing = { Switch(checked = s.keepConnected, onCheckedChange = null) },
                 )
+                if (s.keepConnected && state.batteryLimited) {
+                    SettingRow(
+                        title = stringResource(R.string.limite_bateria),
+                        subtitle = stringResource(R.string.limite_bateria_explicacion),
+                        icon = Icons.Rounded.BatterySaver,
+                        onClick = { actions.removeBatteryLimit() },
+                    )
+                }
             }
 
             Text(

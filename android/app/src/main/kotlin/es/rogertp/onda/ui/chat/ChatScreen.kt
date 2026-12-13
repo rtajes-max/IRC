@@ -133,8 +133,17 @@ fun ChatScreen(
     initialDraft: String = "",
     initialSheet: ChatSheet? = null,
     onBack: (() -> Unit)? = null,
+    /** Ficha que conviene abrir ahora (p. ej. la de una persona tras escribir /whois). */
+    sheetRequest: ChatSheet? = null,
+    onSheetRequestHandled: () -> Unit = {},
 ) {
     var sheet by remember(state.id) { mutableStateOf(initialSheet) }
+    LaunchedEffect(sheetRequest) {
+        if (sheetRequest != null) {
+            sheet = sheetRequest
+            onSheetRequestHandled()
+        }
+    }
     var field by remember(state.id) { mutableStateOf(TextFieldValue(initialDraft, TextRange(initialDraft.length))) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -199,7 +208,9 @@ fun ChatScreen(
             )
         },
         bottomBar = {
-            Column(Modifier.navigationBarsPadding().imePadding()) {
+            // El color de la barra llega hasta el borde de la pantalla, por debajo de la barra de gestos.
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+              Column(Modifier.navigationBarsPadding().imePadding()) {
                 if (suggestion != null && canWrite) {
                     Suggestions(
                         suggestion,
@@ -229,6 +240,7 @@ fun ChatScreen(
                         settings.enterSends,
                     )
                 }
+              }
             }
         },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),

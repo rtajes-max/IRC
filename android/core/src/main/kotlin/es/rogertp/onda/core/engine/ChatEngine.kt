@@ -132,7 +132,6 @@ class ChatEngine(
         var lastTime = 0L
         var usersDirty = true
         var usersSnapshot: List<ChannelUser> = emptyList()
-        var draft = ""
         var lastAway = ""
         lateinit var flow: MutableStateFlow<BufferState?>
     }
@@ -387,9 +386,23 @@ class ChatEngine(
         }
     }
 
-    fun saveDraft(id: BufferId, text: String) = post { find(id)?.draft = text }
+    /** Da por leído un chat sin abrirlo (por ejemplo, desde su notificación). */
+    fun markRead(id: BufferId) = post {
+        val b = find(id) ?: return@post
+        b.unread = 0
+        b.mentions = 0
+        b.readMarker = b.lines.lastOrNull()?.id ?: (nextId - 1)
+        markRead(b)
+        touch(b)
+        chatsDirty = true
+        _events.tryEmit(EngineEvent.Read(id))
+    }
 
-    /** Borrador guardado de un chat (lectura aproximada, para rellenar el campo al abrirlo). */
+    /** Lo que se estaba escribiendo en un chat sin llegar a enviarlo (se conserva mientras la app siga abierta). */
+    fun saveDraft(id: BufferId, text: String) {
+        if (text.isEmpty()) drafts.remove(id) else drafts[id] = text
+    }
+
     fun draft(id: BufferId): String = drafts[id] ?: ""
 
     private val drafts = ConcurrentHashMap<BufferId, String>()
@@ -594,6 +607,7 @@ class ChatEngine(
                     retryAt = net.retryAt,
                     error = net.error,
                     hasHistory = net.client?.let { it.has("draft/chathistory") || it.has("chathistory") } ?: false,
+                    wanted = net.wanted,
                 )
             }
         }
@@ -633,7 +647,6 @@ class ChatEngine(
                 .sortedWith(compareBy<User>({ rank(order, it.prefix) }, { it.nick.lowercase() }))
                 .map { ChannelUser(it.nick, it.prefix, it.away) }
         }
-        drafts[b.id] = b.draft
         b.flow.value = BufferState(
             id = b.id,
             title = b.title,
@@ -723,7 +736,7 @@ class ChatEngine(
             if (lastRead == 0L || s.t <= lastRead) marker = line.id
             else if (kind.isMessage && !s.s) {
                 b.unread++
-                if (s.h) b.mentions++
+                if (s.h && b.kind == BufferKind.CHANNEL) b.mentions++
             }
         }
         b.readMarker = if (b.unread > 0) marker else (nextId - 1)
@@ -814,8 +827,11 @@ class ChatEngine(
             if (activeId == b.id) {
                 markRead(b)
             } else {
+                // Lo anterior a este mensaje ya estaba visto: aquí va la raya de «mensajes nuevos».
+                if (b.unread == 0) b.readMarker = line.id - 1
                 b.unread++
-                if (highlight) b.mentions++
+                // En un privado todo va dirigido a ti: «mención» solo tiene sentido en los canales.
+                if (highlight && b.kind == BufferKind.CHANNEL) b.mentions++
                 if (time <= b.lastRead) {
                     b.lastRead = time - 1
                     stateChanged()
@@ -1381,7 +1397,7 @@ class ChatEngine(
         b.flow = flows.getOrPut(to) { MutableStateFlow(null) }
         net.buffers[newKey] = b
         sortTimes[to] = sortTimes.remove(from) ?: 0L
-        drafts.remove(from)
+        drafts.remove(from)?.let { drafts[to] = it }
         val waiting = pendingLines.remove(from)
         onDisk {
             val lines = storage.readLines(from, LOAD_LINES) + (waiting ?: emptyList())

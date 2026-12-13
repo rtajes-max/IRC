@@ -160,7 +160,7 @@ class ChatEngineTest {
         val chat = chats.first { it.kind == BufferKind.QUERY }
         assertEquals("Marta", chat.title)
         assertEquals(1, chat.unread)
-        assertEquals(1, chat.mentions)
+        assertEquals(0, chat.mentions) // «mención» es cosa de canales: en un privado basta el contador
         withTimeout(3000) { while (events.none { it is EngineEvent.Notify }) kotlinx.coroutines.delay(10) }
         assertTrue(events.filterIsInstance<EngineEvent.Notify>().single().isPrivate)
         // Contestar desde ese chat.

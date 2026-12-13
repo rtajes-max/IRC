@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- La interfaz es Compose; este tema solo da el fondo de la ventana mientras arranca. -->
+    <style name="Theme.Onda" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/fondo</item>
+        <item name="android:colorAccent">@color/onda_azul</item>
+    </style>
+
+    <style name="Theme.Onda.Arranque" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/fondo</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_arranque</item>
+        <item name="postSplashScreenTheme">@style/Theme.Onda</item>
+    </style>
+</resources>
