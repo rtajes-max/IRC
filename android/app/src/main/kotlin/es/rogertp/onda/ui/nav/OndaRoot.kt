@@ -209,10 +209,11 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
     // Cambiar de red, como al elegir otro servidor en mIRC: se sale de las que estén en marcha y se entra en esta.
     // Las otras siguen guardadas en «Redes»; se cae en Canales, que es donde se ve cómo va la conexión.
     val switchTo = remember(engine) {
-        { id: String, name: String ->
+        { id: String, name: String, fresh: Boolean ->
             val running = engine.networks.value.filter { it.wanted }
             val left = running.filter { it.id != id }
-            if (left.isEmpty() && running.isNotEmpty()) {
+            // Una red recién añadida ([fresh]) ya está conectando por su cuenta: no es que «ya se estuviera» en ella.
+            if (!fresh && left.isEmpty() && running.isNotEmpty()) {
                 scope.launch { snackbar.showSnackbar(context.getString(R.string.ya_estas_en, name)) }
             } else {
                 engine.switchTo(id)
@@ -257,7 +258,7 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
             }
 
             override fun switchNetwork(network: String) {
-                switchTo(network, engine.networks.value.firstOrNull { it.id == network }?.name ?: network)
+                switchTo(network, engine.networks.value.firstOrNull { it.id == network }?.name ?: network, false)
             }
 
             override fun requestList(network: String) {
@@ -342,7 +343,7 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
             )
         }
         val editorPane: @Composable (String) -> Unit = { id ->
-            EditorPane(engine, config, id, onDone = { editor = null }, onCreated = { editor = null; switchTo(it.id, it.name) })
+            EditorPane(engine, config, id, onDone = { editor = null }, onCreated = { editor = null; switchTo(it.id, it.name, true) })
         }
         val profilePane: @Composable () -> Unit = { ProfileScreen(state, actions, onBack = { profile = false }) }
 
@@ -441,7 +442,7 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
                 // Si ya la tenías guardada se vuelve a ella; si no, se guarda y se entra.
                 val existing = config.networks.firstOrNull { it.host.equals(net.host, ignoreCase = true) }
                 val id = existing?.id ?: Catalog.config(net, config.networks.map { it.id }).also { engine.saveNetwork(it) }.id
-                switchTo(id, existing?.name ?: net.name)
+                switchTo(id, existing?.name ?: net.name, existing == null)
             },
             onCustom = {
                 picking = false

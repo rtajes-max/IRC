@@ -32,6 +32,19 @@ object Catalog {
         listOf(ROGERNET) + rest.filter { !it.host.equals(ROGERNET.host, ignoreCase = true) }
     }
 
+    /**
+     * Las redes que se enseñan de entrada al estrenar la app, para elegir sin buscar: la de casa, las de habla
+     * hispana (el idioma de la app) y, hasta completar, las más concurridas. El resto del catálogo queda a un toque.
+     */
+    fun featured(count: Int = 5): List<CatalogNetwork> {
+        val general = networks.filter { it !== ROGERNET && it.category.isEmpty() }
+        val (spanish, rest) = general.partition { it.lang.startsWith("Español", ignoreCase = true) }
+        return (listOf(ROGERNET) + spanish + rest).take(count)
+    }
+
+    /** La red del catálogo que tiene ese servidor, si hay alguna. */
+    fun byHost(host: String): CatalogNetwork? = networks.firstOrNull { it.host.equals(host, ignoreCase = true) }
+
     fun search(query: String): List<CatalogNetwork> {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return networks

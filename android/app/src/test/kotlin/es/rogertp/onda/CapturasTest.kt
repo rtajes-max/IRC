@@ -73,6 +73,10 @@ class CapturasTest {
     @Test
     fun bienvenidaOscura() = captura("bienvenida-oscura", oscuro = true) { WelcomeScreen(onStart = { _, _ -> }) }
 
+    /** Con una red elegida de la lista completa: queda arriba, marcada, junto a las de siempre. */
+    @Test
+    fun bienvenidaOtraRed() = captura("bienvenida-otra-red") { WelcomeScreen(onStart = { _, _ -> }, initialNick = "EpOs", initialHost = "irc.undernet.org") }
+
     @Test
     fun elegirRed() = captura("elegir-red") { WelcomeScreen(onStart = { _, _ -> }, initialNick = "rogelio", initialPicker = true) }
 

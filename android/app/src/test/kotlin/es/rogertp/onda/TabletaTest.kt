@@ -53,7 +53,7 @@ class TabletaTest {
 
     @Test
     fun `lista y conversacion a la vez`() {
-        espera("la bienvenida") { hay("Empezar a chatear") }
+        espera("la bienvenida") { hay("Elige una red") }
         compose.waitForIdle()
         captureScreenRoboImage("build/capturas/tableta-0-bienvenida.png")
         compose.onNodeWithTag("apodo").performTextInput("rogelio")

@@ -80,7 +80,7 @@ fun NetworkPickerSheet(onPick: (CatalogNetwork) -> Unit, onCustom: () -> Unit, o
                     HorizontalDivider(Modifier.padding(horizontal = 24.dp))
                 }
                 items(results, key = { it.name }) { net ->
-                    CatalogRow(net, numbers) { onPick(net) }
+                    CatalogRow(net, numbers, Modifier.fillMaxWidth().clickable { onPick(net) }.padding(horizontal = 24.dp, vertical = 12.dp))
                 }
                 if (results.isEmpty()) {
                     item(key = "nada") {
@@ -97,12 +97,14 @@ fun NetworkPickerSheet(onPick: (CatalogNetwork) -> Unit, onCustom: () -> Unit, o
     }
 }
 
+/**
+ * Una red del catálogo: nombre, de qué va, cuánta gente hay y si la conexión va cifrada. Quien la usa decide con
+ * [modifier] qué pasa al tocarla y, con [leading], qué lleva delante (la marca de «elegida» en la bienvenida).
+ */
 @Composable
-private fun CatalogRow(net: CatalogNetwork, numbers: NumberFormat, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+fun CatalogRow(net: CatalogNetwork, numbers: NumberFormat, modifier: Modifier = Modifier, leading: (@Composable () -> Unit)? = null) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        leading?.invoke()
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(net.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))

@@ -110,13 +110,15 @@
     <string name="modos_del_canal">Modos: %1$s</string>
 
     <!-- Bienvenida -->
-    <string name="bienvenida_lema">Canales, gente y conversación.\nEl chat de siempre, ahora en tu móvil.</string>
+    <string name="bienvenida_lema">Elige tu apodo y la red a la que quieres conectarte.</string>
     <string name="tu_apodo">Tu apodo</string>
     <string name="tu_apodo_explicacion">Así te verán los demás. Sin espacios.</string>
-    <string name="red">Red</string>
-    <string name="cambiar">Cambiar</string>
-    <string name="empezar">Empezar a chatear</string>
-    <string name="bienvenida_nota">Sin registros ni contraseñas. Podrás añadir más redes cuando quieras.</string>
+    <string name="todas_las_redes">Todas las redes</string>
+    <string name="red_escrita">Escrita a mano</string>
+    <string name="bienvenida_nota">Sin registros ni contraseñas. Podrás cambiar de apodo y de red cuando quieras, desde «Yo».</string>
+    <string name="bienvenida_falta_apodo">Escribe tu apodo para poder conectar.</string>
+    <string name="bienvenida_resumen">Entrarás en %1$s como %2$s.</string>
+    <string name="bienvenida_resumen_sin_cifrar">Entrarás en %1$s como %2$s (conexión sin cifrar).</string>
     <string name="cifrada_corto">cifrada</string>
     <string name="sin_cifrar">sin cifrar</string>
 

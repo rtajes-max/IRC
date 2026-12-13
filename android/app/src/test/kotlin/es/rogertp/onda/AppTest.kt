@@ -4,8 +4,11 @@ import android.app.NotificationManager
 import android.content.Context
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
@@ -29,6 +32,7 @@ import com.github.takahirom.roborazzi.captureScreenRoboImage
 import es.rogertp.onda.core.engine.ChatEngine
 import es.rogertp.onda.core.engine.FakeIrcd
 import es.rogertp.onda.core.engine.FileStorage
+import es.rogertp.onda.core.model.Catalog
 import es.rogertp.onda.core.model.BufferId
 import es.rogertp.onda.core.model.ConnState
 import es.rogertp.onda.core.net.SocketTransports
@@ -108,7 +112,7 @@ class AppTest {
 
     /** De la bienvenida a estar conectado y dentro de #general. */
     private fun entrar() {
-        espera("la bienvenida") { hay("Empezar a chatear") }
+        espera("la bienvenida") { hayTag("empezar") }
         compose.onNodeWithTag("apodo").performTextInput("rogelio")
         compose.onNodeWithTag("empezar").performClick()
         espera("la conexión") { app.engine.networks.value.firstOrNull()?.state == ConnState.CONNECTED }
@@ -141,6 +145,58 @@ class AppTest {
     private fun captura(nombre: String) {
         compose.waitForIdle()
         captureScreenRoboImage("build/capturas/app-$nombre.png")
+    }
+
+    @Test
+    fun `lo primero es elegir apodo y red`() {
+        val undernet = Catalog.networks.first { it.name == "Undernet" }
+
+        // 1. Al estrenar la app: el apodo, las redes a la vista (la de casa ya marcada) y el botón de conectar,
+        //    apagado mientras no haya apodo.
+        espera("la primera pantalla") { hayTag("empezar") && hay("Elige una red") }
+        assertTrue(hay("RogerNet") && hay("ChatZona") && hay("Chateamos") && hay("IRC-Hispano / Chat Hispano") && hay("Libera.Chat"))
+        compose.onNodeWithTag("red-irc.rogertp.es").assertIsSelected()
+        compose.onNodeWithTag("empezar").assertIsNotEnabled()
+        assertTrue(hay("Escribe tu apodo para poder conectar."))
+        captura("16-primera-pantalla")
+
+        // 2. Con el apodo escrito, abajo se lee a dónde se va a entrar; al tocar otra red, cambia.
+        compose.onNodeWithTag("apodo").performTextInput("EpOs")
+        espera("el resumen") { hay("Entrarás en RogerNet como EpOs.") }
+        compose.onNodeWithTag("empezar").assertIsEnabled()
+        compose.onNodeWithTag("red-irc.chatzona.org").performClick()
+        espera("el resumen con la otra red") { hay("Entrarás en ChatZona como EpOs (conexión sin cifrar).") }
+        compose.onNodeWithTag("red-irc.chatzona.org").assertIsSelected()
+        compose.onNodeWithTag("red-irc.rogertp.es").assertIsNotSelected()
+
+        // 3. El resto del catálogo está a un toque: la que se elija queda arriba, marcada.
+        compose.onNodeWithTag("todas-las-redes").performScrollTo().performClick()
+        espera("la lista completa") { hay("Buscar por nombre o idioma") }
+        compose.onNodeWithText("Buscar por nombre o idioma").performTextInput("undernet")
+        espera("la búsqueda") { hay(undernet.lang) }
+        compose.onNodeWithText("Undernet").performClick()
+        espera("de vuelta, con la red elegida") { hay("Entrarás en Undernet como EpOs (conexión sin cifrar).") && !hay("Buscar por nombre o idioma") }
+        compose.onNodeWithTag("red-" + undernet.host).assertIsSelected()
+        compose.onNodeWithTag("red-irc.chatzona.org").assertIsNotSelected()
+
+        // 4. O se escribe la dirección de un servidor: queda en la lista, marcada, y se puede volver a las otras.
+        compose.onNodeWithTag("otra-red").performScrollTo().performClick()
+        espera("los datos de la red") { hay("Dirección del servidor") }
+        compose.onNodeWithText("Dirección del servidor").performTextInput("irc.micasa.example")
+        compose.onNodeWithText("Guardar").performClick()
+        espera("de vuelta, con la red escrita") { hay("Entrarás en irc.micasa.example como EpOs.") }
+        compose.onNodeWithTag("red-escrita").assertIsSelected()
+        captura("17-red-escrita")
+        compose.onNodeWithTag("red-" + undernet.host).performClick()
+        espera("otra vez la del catálogo") { hay("Entrarás en Undernet como EpOs (conexión sin cifrar).") }
+        compose.onNodeWithTag("red-escrita").assertIsNotSelected()
+
+        // 5. Conectar: se entra en la red elegida, con ese apodo, y es la única que queda guardada.
+        compose.onNodeWithTag("empezar").performClick()
+        espera("la conexión") { app.engine.networks.value.singleOrNull()?.let { it.state == ConnState.CONNECTED && it.name == "Undernet" && it.nick == "EpOs" } == true }
+        assertEquals("EpOs", app.engine.config.value.settings.nick)
+        assertEquals(listOf(undernet.host), app.engine.config.value.networks.map { it.host })
+        espera("los canales, vacíos todavía") { hayTag("canales-vacio") && !hayTag("empezar") }
     }
 
     @Test
@@ -221,7 +277,7 @@ class AppTest {
 
     @Test
     fun `al volver a abrir la app sigue todo donde estaba`() {
-        espera("la bienvenida") { hay("Empezar a chatear") }
+        espera("la bienvenida") { hayTag("empezar") }
         compose.onNodeWithTag("apodo").performTextInput("rogelio")
         compose.onNodeWithTag("empezar").performClick()
         espera("el canal en la lista") { hay("#general") }
@@ -229,7 +285,7 @@ class AppTest {
         // Se recrea la pantalla (como al girar el móvil o volver tras mucho rato): sigue en los chats, sin bienvenida.
         compose.activityRule.scenario.recreate()
         espera("los chats tras recrear") { hay("#general") }
-        assertTrue(!hay("Empezar a chatear"))
+        assertTrue(!hayTag("empezar"))
         // Las pestañas, pulsándolas: privados, explorar, yo y de vuelta a los canales.
         compose.onNodeWithTag("tab-privates").performClick()
         espera("los privados, todavía ninguno") { hay("Aún no tienes privados") }
