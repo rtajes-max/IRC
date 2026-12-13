@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -69,6 +70,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -491,9 +493,9 @@ fun ChannelInfoSheet(state: BufferState, actions: ChatActions, onUsers: () -> Un
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.silenciar_avisos)) },
                     leadingContent = { Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                    trailingContent = { Switch(checked = state.muted, onCheckedChange = { actions.setMuted(it) }) },
+                    trailingContent = { Switch(checked = state.muted, onCheckedChange = null) },
                     colors = SheetItemColors,
-                    modifier = Modifier.clickable { actions.setMuted(!state.muted) },
+                    modifier = Modifier.toggleable(value = state.muted, role = Role.Switch, onValueChange = { actions.setMuted(it) }),
                 )
                 SheetAction(
                     Icons.AutoMirrored.Rounded.ExitToApp,

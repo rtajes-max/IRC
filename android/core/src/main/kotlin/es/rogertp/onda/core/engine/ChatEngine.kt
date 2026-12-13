@@ -340,7 +340,10 @@ class ChatEngine(
                 } else {
                     c.nudge(NUDGE_GRACE)
                 }
-            } else if (c == null && net.wanted) {
+            } else if (c != null) {
+                // Sin red la conexión no puede seguir viva: se comprueba ya, en vez de esperar minutos a notarlo.
+                c.nudge(LOST_GRACE)
+            } else if (net.wanted) {
                 net.retryJob?.cancel()
                 net.retryJob = null
                 net.retryAt = 0
@@ -1817,6 +1820,7 @@ class ChatEngine(
         const val WHOIS_TIMEOUT = 10_000L
         const val LIST_TIMEOUT = 20_000L
         const val NUDGE_GRACE = 8_000L
+        const val LOST_GRACE = 4_000L
         const val WAITING_NETWORK = "Esperando a que vuelva la conexión a internet."
 
         /** Esperas entre reintentos de conexión (ms): rápido al principio, cada cinco minutos como mucho. */

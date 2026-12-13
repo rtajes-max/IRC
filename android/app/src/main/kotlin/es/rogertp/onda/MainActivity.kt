@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import es.rogertp.onda.core.model.BufferId
+import es.rogertp.onda.service.ConnectionService
 import es.rogertp.onda.service.Notifier
 import es.rogertp.onda.ui.nav.OndaRoot
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,12 @@ class MainActivity : ComponentActivity() {
                 onDark = ::styleBars,
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Se vuelve de la pregunta de permiso o de los ajustes de Android: el aviso fijo puede hacer falta ahora.
+        ConnectionService.refresh(this)
     }
 
     override fun onNewIntent(intent: Intent) {

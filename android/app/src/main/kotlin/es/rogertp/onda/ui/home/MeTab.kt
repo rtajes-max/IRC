@@ -38,7 +38,6 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -110,7 +109,7 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
                     title = stringResource(R.string.ausente_titulo),
                     subtitle = if (away) s.awayMessage else stringResource(R.string.ausente_explicacion),
                     onClick = { actions.setAway(!away) },
-                    trailing = { Switch(checked = away, onCheckedChange = null) },
+                    checked = away,
                 )
                 if (away) SettingRow(title = stringResource(R.string.cambiar_mensaje_ausencia), onClick = { editAway = true }, trailing = { Icon(Icons.Rounded.ChevronRight, null) })
             }
@@ -182,7 +181,7 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
                         title = stringResource(R.string.colores_sistema),
                         subtitle = stringResource(R.string.colores_sistema_explicacion),
                         onClick = { actions.updateSettings { it.copy(dynamicColor = !it.dynamicColor) } },
-                        trailing = { Switch(checked = s.dynamicColor, onCheckedChange = null) },
+                        checked = s.dynamicColor,
                     )
                 }
             }
@@ -200,7 +199,7 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
                     subtitle = stringResource(R.string.enter_envia_explicacion),
                     icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
                     onClick = { actions.updateSettings { it.copy(enterSends = !it.enterSends) } },
-                    trailing = { Switch(checked = s.enterSends, onCheckedChange = null) },
+                    checked = s.enterSends,
                 )
             }
 
@@ -220,20 +219,20 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
                     subtitle = stringResource(R.string.avisar_menciones_explicacion),
                     icon = Icons.Rounded.AlternateEmail,
                     onClick = { actions.updateSettings { it.copy(notifyMentions = !it.notifyMentions) } },
-                    trailing = { Switch(checked = s.notifyMentions, onCheckedChange = null) },
+                    checked = s.notifyMentions,
                 )
                 SettingRow(
                     title = stringResource(R.string.avisar_privados),
                     icon = Icons.Rounded.Forum,
                     onClick = { actions.updateSettings { it.copy(notifyPrivates = !it.notifyPrivates) } },
-                    trailing = { Switch(checked = s.notifyPrivates, onCheckedChange = null) },
+                    checked = s.notifyPrivates,
                 )
                 SettingRow(
                     title = stringResource(R.string.mantener_conexion),
                     subtitle = stringResource(R.string.mantener_conexion_explicacion),
                     icon = Icons.Rounded.Sync,
                     onClick = { actions.updateSettings { it.copy(keepConnected = !it.keepConnected) } },
-                    trailing = { Switch(checked = s.keepConnected, onCheckedChange = null) },
+                    checked = s.keepConnected,
                 )
                 if (s.keepConnected && state.batteryLimited) {
                     SettingRow(

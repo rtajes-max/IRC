@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -39,10 +40,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import es.rogertp.onda.R
 import es.rogertp.onda.core.model.Catalog
@@ -107,7 +110,7 @@ fun NetworkEditorScreen(
         modifier = modifier,
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(if (initial == null) R.string.anadir_red else R.string.editar_red)) },
+                title = { Text(stringResource(if (initial == null) R.string.anadir_red else R.string.editar_red_titulo), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.volver)) } },
                 actions = { TextButton(onClick = ::save, enabled = canSave) { Text(stringResource(R.string.guardar)) } },
             )
@@ -140,8 +143,8 @@ fun NetworkEditorScreen(
                 )
                 Spacer(Modifier.width(16.dp))
                 Row(
-                    Modifier.weight(1f).clickable {
-                        tls = !tls
+                    Modifier.weight(1f).toggleable(value = tls, role = Role.Switch) { on ->
+                        tls = on
                         if (tls && port == "6667") port = "6697" else if (!tls && port == "6697") port = "6667"
                     },
                     verticalAlignment = Alignment.CenterVertically,
@@ -254,7 +257,7 @@ fun NetworkEditorScreen(
 @Composable
 private fun SwitchLine(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 10.dp),
+        Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Switch, onValueChange = onChange).padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {

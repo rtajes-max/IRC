@@ -33,7 +33,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +42,7 @@ import es.rogertp.onda.R
 import es.rogertp.onda.core.model.Catalog
 import es.rogertp.onda.core.model.CatalogNetwork
 import es.rogertp.onda.ui.components.SearchField
+import es.rogertp.onda.ui.util.appLocale
 import java.text.NumberFormat
 
 /** Elegir una red del catálogo (o escribir un servidor a mano). */
@@ -52,7 +52,8 @@ fun NetworkPickerSheet(onPick: (CatalogNetwork) -> Unit, onCustom: () -> Unit, o
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by rememberSaveable { mutableStateOf("") }
     val results = remember(query) { Catalog.search(query) }
-    val numbers = remember(LocalConfiguration.current) { NumberFormat.getIntegerInstance() }
+    val locale = appLocale()
+    val numbers = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(Modifier.fillMaxHeight(0.92f).navigationBarsPadding()) {
             Text(
@@ -134,7 +135,7 @@ private fun CatalogRow(net: CatalogNetwork, numbers: NumberFormat, onClick: () -
         if (net.tls) {
             Icon(Icons.Rounded.Lock, stringResource(R.string.conexion_cifrada), tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(18.dp))
         } else {
-            Icon(Icons.Rounded.NoEncryption, stringResource(R.string.sin_cifrar), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.NoEncryption, stringResource(R.string.conexion_sin_cifrar), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
         }
     }
 }

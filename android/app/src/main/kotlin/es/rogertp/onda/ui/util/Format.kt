@@ -1,6 +1,7 @@
 package es.rogertp.onda.ui.util
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import es.rogertp.onda.R
@@ -22,7 +23,19 @@ fun rankName(prefix: String): String? = when (prefix.firstOrNull()) {
     else -> null
 }
 
-private fun localeOf(config: android.content.res.Configuration): Locale = config.locales[0] ?: Locale.getDefault()
+/**
+ * Fechas y números se escriben en el idioma de los textos de la app, que puede no ser el del móvil
+ * (así no sale «Monday, 3 de March»), con las costumbres del país del móvil.
+ */
+@Composable
+fun appLocale(): Locale {
+    val device = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val language = stringResource(R.string.idioma)
+    return remember(device, language) {
+        if (device.language == language) device
+        else runCatching { Locale.Builder().setLanguage(language).setRegion(device.country).build() }.getOrElse { Locale.forLanguageTag(language) }
+    }
+}
 
 /** «Hoy», «Ayer» o la fecha completa, para separar los días de una conversación. */
 @Composable
@@ -30,7 +43,7 @@ fun dayLabel(time: Long, now: Long = System.currentTimeMillis()): String {
     val zone = ZoneId.systemDefault()
     val day = Instant.ofEpochMilli(time).atZone(zone).toLocalDate()
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-    val locale = localeOf(LocalConfiguration.current)
+    val locale = appLocale()
     return when (ChronoUnit.DAYS.between(day, today)) {
         0L -> stringResource(R.string.hoy)
         1L -> stringResource(R.string.ayer)
@@ -48,7 +61,7 @@ fun listTime(time: Long, now: Long = System.currentTimeMillis()): String {
     val zone = ZoneId.systemDefault()
     val day: LocalDate = Instant.ofEpochMilli(time).atZone(zone).toLocalDate()
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-    val locale = localeOf(LocalConfiguration.current)
+    val locale = appLocale()
     return when (val days = ChronoUnit.DAYS.between(day, today)) {
         0L -> ChatLayout.clock(time)
         1L -> stringResource(R.string.ayer).lowercase(locale)

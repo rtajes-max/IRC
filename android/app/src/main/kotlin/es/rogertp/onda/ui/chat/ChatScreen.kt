@@ -322,7 +322,12 @@ private fun ChatTopBar(state: BufferState, onBack: (() -> Unit)?, onTitle: () ->
         BufferKind.CHANNEL -> {
             val people = pluralStringResource(R.plurals.personas, state.users.size, state.users.size)
             val topic = Formatting.strip(state.topic)
-            if (!state.joined) stringResource(R.string.fuera_del_canal) else if (topic.isBlank()) people else "$people · $topic"
+            when {
+                !state.connected -> stringResource(R.string.sin_conexion)
+                !state.joined -> stringResource(R.string.fuera_del_canal)
+                topic.isBlank() -> people
+                else -> "$people · $topic"
+            }
         }
         BufferKind.QUERY -> stringResource(R.string.privado_en, state.networkName)
         BufferKind.STATUS -> stringResource(R.string.mensajes_del_servidor)

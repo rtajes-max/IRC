@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -32,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -97,7 +100,10 @@ fun SectionCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) 
     }
 }
 
-/** Fila de ajustes: icono, título, explicación y algo a la derecha (interruptor, flecha…). */
+/**
+ * Fila de ajustes: icono, título, explicación y algo a la derecha (flecha…). Con [checked] es un interruptor,
+ * y así lo anuncian los lectores de pantalla («activado» / «desactivado»).
+ */
 @Composable
 fun SettingRow(
     title: String,
@@ -106,13 +112,19 @@ fun SettingRow(
     subtitle: String? = null,
     subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: (() -> Unit)? = null,
+    checked: Boolean? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    val press = when {
+        onClick == null -> Modifier
+        checked != null -> Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = { onClick() })
+        else -> Modifier.clickable(onClick = onClick)
+    }
     Row(
         modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(press)
             .heightIn(min = 56.dp)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -128,7 +140,10 @@ fun SettingRow(
             Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
             if (!subtitle.isNullOrEmpty()) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = subtitleColor)
         }
-        if (trailing != null) {
+        if (checked != null) {
+            Spacer(Modifier.width(12.dp))
+            Switch(checked = checked, onCheckedChange = null)
+        } else if (trailing != null) {
             Spacer(Modifier.width(12.dp))
             trailing()
         }

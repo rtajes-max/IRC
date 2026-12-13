@@ -3,9 +3,11 @@ package es.rogertp.onda
 import android.app.NotificationManager
 import android.content.Context
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -189,6 +191,8 @@ class AppTest {
         espera("la lista de canales") { hay("#musica") }
         compose.onNodeWithTag("tab-me").performClick()
         espera("los ajustes") { hay("Apariencia") }
+        // Los interruptores se anuncian como tales (encendido o apagado) a quien usa un lector de pantalla.
+        compose.onNode(isToggleable() and hasText("Estoy ausente", substring = true)).assertIsOff()
         compose.onNodeWithTag("tab-chats").performClick()
         espera("los chats otra vez") { compose.onAllNodes(hasTestTag("chats")).fetchSemanticsNodes().isNotEmpty() }
     }

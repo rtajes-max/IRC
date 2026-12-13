@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Onda IRC</string>
+    <!-- Código del idioma de estos textos: con él se escriben las fechas y los números. -->
+    <string name="idioma">es</string>
 
     <!-- General -->
     <string name="hoy">Hoy</string>
@@ -86,6 +88,7 @@
     <string name="dato_conexion">Conexión</string>
     <string name="operador_de_red">Es operador de la red</string>
     <string name="conexion_cifrada">Cifrada</string>
+    <string name="conexion_sin_cifrar">Sin cifrar</string>
     <string name="ausente">ausente</string>
 
     <!-- Opciones de un mensaje -->
@@ -135,6 +138,7 @@
     <!-- Editar una red -->
     <string name="anadir_red">Añadir red</string>
     <string name="editar_red">Cambiar los datos de la red</string>
+    <string name="editar_red_titulo">Datos de la red</string>
     <string name="servidor">Dirección del servidor</string>
     <string name="puerto">Puerto</string>
     <string name="conexion_cifrada_titulo">Conexión cifrada</string>

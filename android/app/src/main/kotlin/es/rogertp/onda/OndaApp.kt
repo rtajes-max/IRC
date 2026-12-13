@@ -58,6 +58,8 @@ open class OndaApp : Application() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 engine.resume()
+                // Android puede haber parado el servicio por su cuenta: con la app delante se vuelve a pedir.
+                if (serviceWanted && !ConnectionService.active) serviceRunning = false
                 syncService()
             }
 

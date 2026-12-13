@@ -288,6 +288,29 @@ class ChatEngineTest {
     }
 
     @Test
+    fun `sin red se nota enseguida y al volver se reconecta sola`() = test {
+        val e = connected()
+        kotlinx.coroutines.delay(400)
+        // El móvil se queda sin red: lo que se mande ya no llega a ningún sitio.
+        ircd.deaf = true
+        ircd.intercept = { _, _ -> true }
+        e.networkChanged(false)
+        val lost = e.networks.await(10_000) { it.single().state == ConnState.DISCONNECTED }.single()
+        assertEquals(ChatEngine.WAITING_NETWORK, e.networks.await { it.single().error.isNotEmpty() }.single().error)
+        assertEquals(0L, lost.retryAt)
+        // Mientras no haya red no se insiste.
+        kotlinx.coroutines.delay(1_200)
+        assertEquals(ConnState.DISCONNECTED, e.networks.value.single().state)
+        assertEquals(0L, e.networks.value.single().retryAt)
+
+        ircd.deaf = false
+        ircd.intercept = { _, _ -> false }
+        e.networkChanged(true)
+        e.networks.await(10_000) { it.single().state == ConnState.CONNECTED }
+        e.buffer(GENERAL).await { it!!.joined && it.users.size == 5 }
+    }
+
+    @Test
     fun `el historial del servidor rellena lo que falta sin repetir`() = test {
         val base = System.currentTimeMillis() - 3_600_000
         val before = listOf(Triple("ana", "primero", base), Triple("pepe", "segundo", base + 1000), Triple("ana", "rogelio: tercero", base + 2000))

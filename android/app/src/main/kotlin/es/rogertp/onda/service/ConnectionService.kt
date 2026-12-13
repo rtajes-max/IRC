@@ -47,12 +47,18 @@ class ConnectionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        active = true
+        // Sin permiso para avisar Android descarta el aviso fijo: se repone en cuanto lo haya (ver [refresh]).
+        shown = NotificationManagerCompat.from(this).areNotificationsEnabled()
         if (!running) {
             running = true
             scope.launch {
                 engine.networks.map { title(it) }.distinctUntilChanged().collect { text ->
                     val manager = NotificationManagerCompat.from(this@ConnectionService)
-                    if (manager.areNotificationsEnabled()) runCatching { manager.notify(Notifier.ID_CONNECTION, build(text)) }
+                    if (manager.areNotificationsEnabled()) {
+                        runCatching { manager.notify(Notifier.ID_CONNECTION, build(text)) }
+                        shown = true
+                    }
                 }
             }
         }
@@ -60,6 +66,7 @@ class ConnectionService : Service() {
     }
 
     override fun onDestroy() {
+        active = false
         scope.cancel()
         super.onDestroy()
     }
@@ -100,6 +107,19 @@ class ConnectionService : Service() {
     }
 
     companion object {
+        /** El servicio está en marcha. Lo dice él mismo, porque Android puede pararlo o reiniciarlo por su cuenta. */
+        @Volatile
+        var active = false
+            private set
+
+        /** El aviso fijo se ha llegado a enseñar. */
+        private var shown = false
+
+        /** La app vuelve a estar delante: si el aviso fijo se descartó por falta de permiso y ya lo hay, se repone. */
+        fun refresh(context: Context) {
+            if (active && !shown && NotificationManagerCompat.from(context).areNotificationsEnabled()) sync(context, true)
+        }
+
         /** Arranca o para el servicio. Devuelve false si Android no ha dejado arrancarlo ahora. */
         fun sync(context: Context, wanted: Boolean): Boolean {
             val intent = Intent(context, ConnectionService::class.java)
