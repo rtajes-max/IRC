@@ -22,9 +22,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Explore
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -86,14 +89,19 @@ import es.rogertp.onda.ui.components.OndaLogo
 import es.rogertp.onda.ui.components.SettingRow
 import es.rogertp.onda.ui.components.StatusDot
 import es.rogertp.onda.ui.theme.Onda
+import es.rogertp.onda.ui.theme.onMention
 import es.rogertp.onda.ui.util.listTime
 
-/** Pestaña «Chats»: tus canales y privados, con lo último que se ha dicho en cada uno. */
+/**
+ * Pestañas «Canales» y «Privados» (según [kind]): tus chats de ese tipo, con lo último que se ha dicho en cada
+ * uno. Los canales están siempre en el mismo sitio; los privados, con el más reciente arriba.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatsTab(
     state: HomeState,
     actions: HomeActions,
+    kind: BufferKind,
     onExplore: () -> Unit,
     modifier: Modifier = Modifier,
     selected: BufferId? = null,
@@ -101,6 +109,8 @@ fun ChatsTab(
     /** El logotipo junto al título (sobra cuando ya está en la barra lateral de las tabletas). */
     logo: Boolean = true,
 ) {
+    val privates = kind == BufferKind.QUERY
+    val chats = if (privates) state.privates else state.channels
     var newChat by rememberSaveable { mutableStateOf(initialNewChat) }
     var options by remember { mutableStateOf<ChatSummary?>(null) }
     var networkSheet by rememberSaveable { mutableStateOf<String?>(null) }
@@ -114,7 +124,7 @@ fun ChatsTab(
                         OndaLogo(30.dp)
                         Spacer(Modifier.width(10.dp))
                     }
-                    Text(stringResource(R.string.tab_chats), fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(if (privates) R.string.tab_privados else R.string.tab_canales), fontWeight = FontWeight.SemiBold)
                 }
             },
         )
@@ -122,11 +132,24 @@ fun ChatsTab(
             if (n.state != ConnState.CONNECTED) NetworkBanner(n, onClick = { networkSheet = n.id }, onConnect = { actions.connect(n.id) })
         }
         Box(Modifier.weight(1f)) {
-            if (state.chats.isEmpty()) {
+            if (chats.isEmpty() && privates) {
                 EmptyState(
-                    title = stringResource(R.string.sin_chats),
-                    text = stringResource(R.string.sin_chats_explicacion),
-                    modifier = Modifier.align(Alignment.Center),
+                    title = stringResource(R.string.sin_privados),
+                    text = stringResource(R.string.sin_privados_explicacion),
+                    modifier = Modifier.align(Alignment.Center).testTag("privados-vacio"),
+                    art = { EmptyArt(Icons.AutoMirrored.Rounded.Chat) },
+                ) {
+                    Button(onClick = { newChat = true }) {
+                        Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.escribir_a_alguien))
+                    }
+                }
+            } else if (chats.isEmpty()) {
+                EmptyState(
+                    title = stringResource(R.string.sin_mis_canales),
+                    text = stringResource(R.string.sin_mis_canales_explicacion),
+                    modifier = Modifier.align(Alignment.Center).testTag("canales-vacio"),
                     art = { OndaLogo(72.dp) },
                 ) {
                     Button(onClick = onExplore) {
@@ -138,8 +161,8 @@ fun ChatsTab(
                     TextButton(onClick = { newChat = true }) { Text(stringResource(R.string.escribir_canal)) }
                 }
             } else {
-                LazyColumn(Modifier.fillMaxSize().testTag("chats"), contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)) {
-                    items(state.chats, key = { it.id.toString() }) { chat ->
+                LazyColumn(Modifier.fillMaxSize().testTag(if (privates) "privados" else "canales"), contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)) {
+                    items(chats, key = { it.id.toString() }) { chat ->
                         ChatRow(
                             chat = chat,
                             now = state.now,
@@ -152,17 +175,21 @@ fun ChatsTab(
                     }
                 }
             }
-            ExtendedFloatingActionButton(
-                onClick = { newChat = true },
-                icon = { Icon(Icons.Rounded.Add, null) },
-                text = { Text(stringResource(R.string.nuevo_chat)) },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("nuevo"),
-            )
+            // Con la lista vacía el botón ya está en el centro de la pantalla: no hace falta repetirlo abajo.
+            if (chats.isNotEmpty()) {
+                ExtendedFloatingActionButton(
+                    onClick = { newChat = true },
+                    icon = { Icon(if (privates) Icons.Rounded.Edit else Icons.Rounded.Add, null) },
+                    text = { Text(stringResource(if (privates) R.string.nuevo_privado else R.string.entrar_en_canal)) },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("nuevo"),
+                )
+            }
         }
     }
 
     if (newChat) {
         NewChatSheet(
+            channel = !privates,
             networks = state.networks,
             onGo = { network, target -> newChat = false; actions.newChat(network, target) },
             onExplore = { newChat = false; onExplore() },
@@ -177,17 +204,14 @@ fun ChatsTab(
             onDismiss = { options = null },
         )
     }
-    networkSheet?.let { id ->
-        val status = state.networks.firstOrNull { it.id == id }
-        if (status == null) networkSheet = null
-        else NetworkSheet(
-            status = status,
-            onConnect = { actions.connect(id) },
-            onDisconnect = { actions.disconnect(id) },
-            onConsole = { networkSheet = null; actions.openConsole(id) },
-            onEdit = { networkSheet = null; actions.editNetwork(id) },
-            onDismiss = { networkSheet = null },
-        )
+    networkSheet?.let { id -> NetworkSheet(id, state, actions, onDismiss = { networkSheet = null }) }
+}
+
+/** El dibujo de una lista vacía: un icono grande sobre un círculo suave. */
+@Composable
+private fun EmptyArt(icon: ImageVector) {
+    Box(Modifier.size(88.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(40.dp))
     }
 }
 
@@ -294,7 +318,7 @@ private fun ChatRow(
                 )
                 if (chat.mentions > 0) {
                     Spacer(Modifier.width(6.dp))
-                    CountBadge("@", Onda.colors.mention, androidx.compose.ui.graphics.Color.White)
+                    CountBadge("@", Onda.colors.mention, Onda.colors.onMention)
                 }
                 if (unread) {
                     Spacer(Modifier.width(6.dp))
@@ -346,25 +370,34 @@ private fun preview(chat: ChatSummary) = buildAnnotatedString {
     }
 }
 
-/** «Nuevo chat»: escribir un canal (#…) o un apodo. */
+/**
+ * Entrar en un canal ([channel]) o abrir un privado escribiendo el nombre. En la de canales no hace falta
+ * poner la almohadilla; en la de privados, si se escribe un canal, se entra en él igualmente.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NewChatSheet(networks: List<NetworkStatus>, onGo: (network: String, target: String) -> Unit, onExplore: () -> Unit, onDismiss: () -> Unit) {
+fun NewChatSheet(channel: Boolean, networks: List<NetworkStatus>, onGo: (network: String, target: String) -> Unit, onExplore: () -> Unit, onDismiss: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var target by rememberSaveable { mutableStateOf("") }
     var network by rememberSaveable { mutableStateOf(networks.firstOrNull { it.state == ConnState.CONNECTED }?.id ?: networks.firstOrNull()?.id ?: "") }
     val focus = remember { FocusRequester() }
-    val clean = target.trim()
-    val isChannel = clean.startsWith("#") || clean.startsWith("&")
-    val ok = clean.length >= 2 || (clean.isNotEmpty() && !isChannel)
+    val typed = target.trim()
+    val named = typed.startsWith("#") || typed.startsWith("&")
+    val clean = if (channel && typed.isNotEmpty() && !named) "#$typed" else typed
+    val isChannel = channel || named
+    val ok = if (isChannel) clean.length >= 2 else clean.isNotEmpty()
     fun go() {
         if (ok && network.isNotEmpty()) onGo(network, clean)
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(Modifier.padding(horizontal = 24.dp).navigationBarsPadding()) {
-            Text(stringResource(R.string.nuevo_chat), style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(if (channel) R.string.entrar_en_canal else R.string.nuevo_privado), style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(4.dp))
-            Text(stringResource(R.string.nuevo_chat_explicacion), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                stringResource(if (channel) R.string.entrar_en_canal_explicacion else R.string.nuevo_privado_explicacion),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (networks.size > 1) {
                 Spacer(Modifier.height(12.dp))
                 Row {
@@ -378,7 +411,7 @@ fun NewChatSheet(networks: List<NetworkStatus>, onGo: (network: String, target: 
             OutlinedTextField(
                 value = target,
                 onValueChange = { target = it.replace(" ", "").take(60) },
-                placeholder = { Text(stringResource(R.string.canal_o_apodo)) },
+                placeholder = { Text(stringResource(if (channel) R.string.nombre_del_canal else R.string.apodo_de_la_persona)) },
                 singleLine = true,
                 shape = MaterialTheme.shapes.large,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Go),
@@ -387,14 +420,16 @@ fun NewChatSheet(networks: List<NetworkStatus>, onGo: (network: String, target: 
             )
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = onExplore, modifier = Modifier.weight(1f).height(48.dp)) {
-                    Icon(Icons.Rounded.Explore, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.tab_explorar))
+                if (channel) {
+                    OutlinedButton(onClick = onExplore, modifier = Modifier.weight(1f).height(48.dp)) {
+                        Icon(Icons.Rounded.Explore, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.tab_explorar))
+                    }
+                    Spacer(Modifier.width(12.dp))
                 }
-                Spacer(Modifier.width(12.dp))
-                Button(onClick = ::go, enabled = ok, modifier = Modifier.weight(1f).height(48.dp)) {
-                    Text(stringResource(if (isChannel || clean.isEmpty()) R.string.entrar else R.string.abrir_privado))
+                Button(onClick = ::go, enabled = ok, modifier = Modifier.weight(1f).height(48.dp).testTag("ir")) {
+                    Text(stringResource(if (isChannel) R.string.entrar else R.string.abrir_privado))
                 }
             }
             Spacer(Modifier.height(20.dp))
@@ -436,6 +471,40 @@ private fun ChatOptionsSheet(chat: ChatSummary, onMute: () -> Unit, onClose: () 
     }
 }
 
+/** La ficha de la red [id], con sus botones ya enchufados a las acciones de inicio. */
+@Composable
+fun NetworkSheet(id: String, state: HomeState, actions: HomeActions, onDismiss: () -> Unit) {
+    val status = state.networks.firstOrNull { it.id == id }
+    var confirmRemove by rememberSaveable { mutableStateOf(false) }
+    if (status == null) {
+        LaunchedEffect(id) { onDismiss() }
+        return
+    }
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text(stringResource(R.string.eliminar_red_pregunta, status.name)) },
+            text = { Text(stringResource(R.string.eliminar_red_explicacion)) },
+            confirmButton = {
+                TextButton(onClick = { confirmRemove = false; onDismiss(); actions.removeNetwork(id) }) {
+                    Text(stringResource(R.string.eliminar), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text(stringResource(R.string.cancelar)) } },
+        )
+    } else {
+        NetworkSheet(
+            status = status,
+            onConnect = { actions.connect(id) },
+            onDisconnect = { actions.disconnect(id) },
+            onConsole = { onDismiss(); actions.openConsole(id) },
+            onEdit = { onDismiss(); actions.editNetwork(id) },
+            onRemove = { confirmRemove = true },
+            onDismiss = onDismiss,
+        )
+    }
+}
+
 /** Ficha de una red: cómo está y qué se puede hacer con ella. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -445,6 +514,7 @@ fun NetworkSheet(
     onDisconnect: () -> Unit,
     onConsole: () -> Unit,
     onEdit: () -> Unit,
+    onRemove: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -468,6 +538,7 @@ fun NetworkSheet(
             }
             SheetRow(Icons.Rounded.Dns, stringResource(R.string.mensajes_del_servidor), onConsole)
             SheetRow(Icons.Rounded.Edit, stringResource(R.string.editar_red), onEdit)
+            SheetRow(Icons.Rounded.DeleteOutline, stringResource(R.string.eliminar_red), onRemove, danger = true)
         }
     }
 }

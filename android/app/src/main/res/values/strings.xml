@@ -164,16 +164,32 @@
     <string name="eliminar">Eliminar</string>
 
     <!-- Inicio -->
-    <string name="tab_chats">Chats</string>
+    <string name="tab_canales">Canales</string>
+    <string name="tab_privados">Privados</string>
     <string name="tab_explorar">Explorar</string>
     <string name="tab_yo">Yo</string>
-    <string name="sin_chats">Aún no tienes chats</string>
-    <string name="sin_chats_explicacion">Entra en un canal para empezar a hablar con gente.</string>
+    <plurals name="privados_pendientes">
+        <item quantity="one">%1$d mensaje privado sin leer</item>
+        <item quantity="other">%1$d mensajes privados sin leer</item>
+    </plurals>
+    <plurals name="menciones_pendientes">
+        <item quantity="one">te han nombrado %1$d vez</item>
+        <item quantity="other">te han nombrado %1$d veces</item>
+    </plurals>
+    <string name="hay_mensajes_nuevos">hay mensajes nuevos</string>
+    <string name="sin_mis_canales">Aún no estás en ningún canal</string>
+    <string name="sin_mis_canales_explicacion">Entra en uno para empezar a hablar con gente.</string>
     <string name="explorar_canales">Explorar canales</string>
     <string name="escribir_canal">Ya sé a qué canal quiero ir</string>
-    <string name="nuevo_chat">Nuevo chat</string>
-    <string name="nuevo_chat_explicacion">Con # entras en un canal. Sin #, abres un privado con esa persona.</string>
-    <string name="canal_o_apodo">#canal o apodo</string>
+    <string name="entrar_en_canal">Entrar en un canal</string>
+    <string name="entrar_en_canal_explicacion">Escribe su nombre. Si no sabes cuál, en Explorar los tienes todos.</string>
+    <string name="nombre_del_canal">#canal</string>
+    <string name="sin_privados">Aún no tienes privados</string>
+    <string name="sin_privados_explicacion">Toca a alguien en un canal para hablarle a solas, o escribe aquí su apodo.</string>
+    <string name="escribir_a_alguien">Escribir a alguien</string>
+    <string name="nuevo_privado">Nuevo privado</string>
+    <string name="nuevo_privado_explicacion">Escribe el apodo de la persona con la que quieres hablar.</string>
+    <string name="apodo_de_la_persona">Apodo</string>
     <string name="entrar">Entrar</string>
     <string name="abrir_privado">Abrir privado</string>
     <string name="vista_canal_vacio">Acabas de entrar</string>
@@ -216,7 +232,8 @@
     <!-- Yo -->
     <string name="estado_disponible">Disponible</string>
     <string name="estado_ausente">Ausente</string>
-    <string name="cambiar_apodo">Cambiar el apodo</string>
+    <string name="editar_perfil">Tu perfil: apodo, ident, nombre real y redes</string>
+    <string name="editar_perfil_pista">Apodo, ident, nombre real…</string>
     <string name="ausente_titulo">Estoy ausente</string>
     <string name="ausente_explicacion">Quien te escriba verá que no estás.</string>
     <string name="cambiar_mensaje_ausencia">Cambiar el mensaje de ausencia</string>
@@ -224,6 +241,29 @@
     <string name="mensaje_ausencia_explicacion">Lo verá quien te escriba</string>
     <string name="redes">Redes</string>
     <string name="anadir_otra_red">Añadir otra red</string>
+    <string name="anadir_otra_red_explicacion">Elige una de la lista o escribe los datos de la tuya.</string>
+
+    <!-- Tu perfil -->
+    <string name="tu_perfil">Tu perfil</string>
+    <string name="identidad">Identidad</string>
+    <string name="apodo">Apodo</string>
+    <string name="apodo_explicacion">El nombre con el que apareces en los chats. Sin espacios.</string>
+    <string name="apodo_pendiente">En %1$s ahora eres %2$s porque %3$s está ocupado. Onda lo recuperará en cuanto quede libre.</string>
+    <string name="apodo_alternativo">Apodo alternativo</string>
+    <string name="apodo_alternativo_explicacion">Se usa si el tuyo está ocupado al conectar. Onda recupera el tuyo en cuanto queda libre.</string>
+    <string name="apodo_alternativo_auto">%1$s_ (lo pone Onda)</string>
+    <string name="apodo_alternativo_igual">Tiene que ser distinto de tu apodo.</string>
+    <string name="ident">Ident</string>
+    <string name="ident_explicacion">Tu nombre de usuario: lo que va delante de la arroba en tu dirección de IRC (usuario@servidor). Letras, números, guion y punto, hasta 10. Algunas redes ponen el suyo en su lugar.</string>
+    <string name="nombre_real">Nombre real</string>
+    <string name="nombre_real_explicacion">Aparece en tu ficha cuando alguien la mira. Puedes poner lo que quieras.</string>
+    <string name="nombre_real_vacio">El mismo que tu apodo</string>
+    <string name="mensaje_salida">Mensaje al salir</string>
+    <string name="mensaje_salida_explicacion">Lo que ven los demás en los canales cuando te desconectas.</string>
+    <string name="mensaje_salida_vacio">Ninguno</string>
+    <string name="reconectar_titulo">Se verá cuando vuelvas a conectar</string>
+    <string name="reconectar_explicacion">El ident y el nombre real se envían al conectar. Si reconectas ahora, saldrás y volverás a entrar en tus canales en un momento.</string>
+    <string name="reconectar_ahora">Reconectar ahora</string>
     <string name="apariencia">Apariencia</string>
     <string name="tema_app">Tema</string>
     <string name="tema_sistema">El del móvil</string>

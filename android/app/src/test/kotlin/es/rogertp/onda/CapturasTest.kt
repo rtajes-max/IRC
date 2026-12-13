@@ -13,6 +13,8 @@ import es.rogertp.onda.ui.chat.NoChatActions
 import es.rogertp.onda.ui.home.HomeScreen
 import es.rogertp.onda.ui.home.HomeTab
 import es.rogertp.onda.ui.home.NoHomeActions
+import es.rogertp.onda.ui.profile.ProfileField
+import es.rogertp.onda.ui.profile.ProfileScreen
 import es.rogertp.onda.ui.welcome.WelcomeScreen
 import es.rogertp.onda.ui.theme.OndaTheme
 import org.junit.Rule
@@ -74,13 +76,34 @@ class CapturasTest {
     fun elegirRed() = captura("elegir-red") { WelcomeScreen(onStart = { _, _ -> }, initialNick = "rogelio", initialPicker = true) }
 
     @Test
-    fun chats() = captura("chats") { HomeScreen(Muestras.inicio, NoHomeActions, HomeTab.CHATS, {}) }
+    fun canales() = captura("canales") { HomeScreen(Muestras.inicio, NoHomeActions, HomeTab.CHANNELS, {}) }
 
     @Test
-    fun chatsOscuro() = captura("chats-oscuro", oscuro = true) { HomeScreen(Muestras.inicio, NoHomeActions, HomeTab.CHATS, {}) }
+    fun canalesOscuro() = captura("canales-oscuro", oscuro = true) { HomeScreen(Muestras.inicio, NoHomeActions, HomeTab.CHANNELS, {}) }
 
     @Test
-    fun chatsVacio() = captura("chats-vacio") { HomeScreen(Muestras.inicioConectando, NoHomeActions, HomeTab.CHATS, {}) }
+    fun canalesVacio() = captura("canales-vacio") { HomeScreen(Muestras.inicioConectando, NoHomeActions, HomeTab.CHANNELS, {}) }
+
+    @Test
+    fun privados() = captura("privados") { HomeScreen(Muestras.inicio, NoHomeActions, HomeTab.PRIVATES, {}) }
+
+    @Test
+    fun privadosOscuro() = captura("privados-oscuro", oscuro = true) { HomeScreen(Muestras.inicio, NoHomeActions, HomeTab.PRIVATES, {}) }
+
+    @Test
+    fun privadosVacio() = captura("privados-vacio") { HomeScreen(Muestras.inicioSinPrivados, NoHomeActions, HomeTab.PRIVATES, {}) }
+
+    @Test
+    fun perfil() = captura("perfil") { ProfileScreen(Muestras.inicio, NoHomeActions, onBack = {}) }
+
+    @Test
+    fun perfilOscuro() = captura("perfil-oscuro", oscuro = true) { ProfileScreen(Muestras.perfilOcupado, NoHomeActions, onBack = {}, initialReconnect = true) }
+
+    @Test
+    fun perfilIdent() = captura("perfil-ident") { ProfileScreen(Muestras.inicio, NoHomeActions, onBack = {}, initialEdit = ProfileField.IDENT) }
+
+    @Test
+    fun perfilAlternativo() = captura("perfil-alternativo") { ProfileScreen(Muestras.inicio, NoHomeActions, onBack = {}, initialEdit = ProfileField.ALT_NICK) }
 
     @Test
     fun explorar() = captura("explorar") { HomeScreen(Muestras.inicio, NoHomeActions, HomeTab.EXPLORE, {}) }

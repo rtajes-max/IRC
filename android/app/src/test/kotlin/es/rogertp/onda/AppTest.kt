@@ -3,8 +3,11 @@ package es.rogertp.onda
 import android.app.NotificationManager
 import android.content.Context
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
@@ -16,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
@@ -27,6 +31,7 @@ import es.rogertp.onda.core.net.SocketTransports
 import es.rogertp.onda.core.net.TransportFactory
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -88,6 +93,26 @@ class AppTest {
 
     private fun hay(texto: String): Boolean = compose.onAllNodesWithText(texto, substring = true).fetchSemanticsNodes().isNotEmpty()
 
+    private fun hayTag(tag: String): Boolean = compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+
+    /** Algo en pantalla se anuncia así a quien usa un lector de pantalla (los globos de las pestañas, por ejemplo). */
+    private fun seAnuncia(texto: String): Boolean = compose.onAllNodes(hasContentDescription(texto, substring = true)).fetchSemanticsNodes().isNotEmpty()
+
+    /** De la bienvenida a estar conectado y dentro de #general. */
+    private fun entrar() {
+        espera("la bienvenida") { hay("Empezar a chatear") }
+        compose.onNodeWithTag("apodo").performTextInput("rogelio")
+        compose.onNodeWithTag("empezar").performClick()
+        espera("la conexión") { app.engine.networks.value.firstOrNull()?.state == ConnState.CONNECTED }
+        espera("el canal en la lista") { hay("#general") }
+        espera("la gente del canal") { app.engine.buffer(general).value?.users?.size == 5 }
+    }
+
+    /** El botón «atrás» del móvil. */
+    private fun atras() {
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+    }
+
     /** El texto aparece dentro de la conversación abierta (no en la lista de chats). */
     private fun enChat(texto: String): Boolean =
         compose.onAllNodes(hasText(texto, substring = true) and hasAnyAncestor(hasTestTag("mensajes"))).fetchSemanticsNodes().isNotEmpty()
@@ -107,16 +132,9 @@ class AppTest {
 
     @Test
     fun `de la bienvenida a chatear en un canal`() {
-        // 1. Bienvenida: un apodo y a chatear.
-        espera("la bienvenida") { hay("Empezar a chatear") }
-        compose.onNodeWithTag("apodo").performTextInput("rogelio")
-        compose.onNodeWithTag("empezar").performClick()
-
-        // 2. Conecta y entra sola en #general.
-        espera("la conexión") { app.engine.networks.value.firstOrNull()?.state == ConnState.CONNECTED }
-        espera("el canal en la lista") { hay("#general") }
-        espera("la gente del canal") { app.engine.buffer(general).value?.users?.size == 5 }
-        captura("1-chats")
+        // 1 y 2. Bienvenida: un apodo y a chatear. Conecta y entra sola en #general.
+        entrar()
+        captura("1-canales")
 
         // 3. Alguien habla antes de abrir el canal: queda como no leído en la lista.
         val servidor = ircd.session()
@@ -141,16 +159,26 @@ class AppTest {
 
         // 6. Vuelta a la lista: el último mensaje, sin pendientes (se estaba viendo).
         compose.onNodeWithContentDescription("Volver").performClick()
-        espera("la lista de chats") { compose.onAllNodes(hasTestTag("chats")).fetchSemanticsNodes().isNotEmpty() }
+        espera("la lista de canales") { hayTag("canales") }
         assertEquals(0, app.engine.chats.value.single().unread)
 
-        // 7. Con el canal cerrado te mencionan y te escriben por privado: aviso del sistema y chat nuevo.
+        // 7. Con el canal cerrado te mencionan y te escriben por privado: avisos del sistema, y cada pestaña
+        // dice lo suyo (te han nombrado en un canal; tienes un privado sin leer).
         servidor.send(":ana!a@casa PRIVMSG #general :rogelio, ¿de dónde eres?")
         servidor.send(":Marta!m@casa PRIVMSG rogelio :hola, ¿hablamos por aquí?")
-        espera("el privado en la lista") { hay("Marta") && hay("¿hablamos por aquí?") }
+        espera("la mención en la pestaña de canales") { seAnuncia("Canales, te han nombrado 1 vez") }
+        espera("el privado en la pestaña de privados") { seAnuncia("Privados, 1 mensaje privado sin leer") }
         espera("los avisos") { avisos().size == 2 }
-        captura("3-chats-pendientes")
+        captura("3-canales-pendientes")
         assertEquals(1, app.engine.chats.value.first { it.id == general }.mentions)
+        // El privado no se mezcla con los canales: está en su pestaña.
+        assertFalse(hay("Marta"))
+        pestana("tab-privates")
+        espera("el privado en su lista") { hayTag("privados") && hay("Marta") && hay("¿hablamos por aquí?") }
+        assertFalse(hay("#general"))
+        captura("3a-privados")
+        pestana("tab-channels")
+        espera("los canales otra vez") { hayTag("canales") && hay("#general") }
 
         // 8. Al volver al canal, una raya separa lo que ya se había leído de lo nuevo; y los avisos se retiran.
         compose.onNodeWithText("#general").performClick()
@@ -159,7 +187,10 @@ class AppTest {
         espera("el aviso del canal retirado") { avisos().size == 1 }
         captura("3b-canal-con-nuevos")
         compose.onNodeWithContentDescription("Volver").performClick()
-        espera("la lista de chats otra vez") { compose.onAllNodes(hasTestTag("chats")).fetchSemanticsNodes().isNotEmpty() }
+        espera("la lista de canales otra vez") { hayTag("canales") }
+        // Leída la mención, la pestaña deja de avisar; el privado sigue pendiente.
+        espera("la pestaña de canales sin globo") { !seAnuncia("Canales, te han nombrado 1 vez") }
+        assertTrue(seAnuncia("Privados, 1 mensaje privado sin leer"))
 
         // 9. Explorar: la lista de canales de la red.
         pestana("tab-explore")
@@ -186,14 +217,144 @@ class AppTest {
         compose.activityRule.scenario.recreate()
         espera("los chats tras recrear") { hay("#general") }
         assertTrue(!hay("Empezar a chatear"))
-        // Las pestañas, pulsándolas: explorar, yo y de vuelta a los chats.
+        // Las pestañas, pulsándolas: privados, explorar, yo y de vuelta a los canales.
+        compose.onNodeWithTag("tab-privates").performClick()
+        espera("los privados, todavía ninguno") { hay("Aún no tienes privados") }
         compose.onNodeWithTag("tab-explore").performClick()
         espera("la lista de canales") { hay("#musica") }
         compose.onNodeWithTag("tab-me").performClick()
         espera("los ajustes") { hay("Apariencia") }
         // Los interruptores se anuncian como tales (encendido o apagado) a quien usa un lector de pantalla.
         compose.onNode(isToggleable() and hasText("Estoy ausente", substring = true)).assertIsOff()
-        compose.onNodeWithTag("tab-chats").performClick()
-        espera("los chats otra vez") { compose.onAllNodes(hasTestTag("chats")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("tab-channels").performClick()
+        espera("los canales otra vez") { hayTag("canales") }
+        // Desde otra pestaña, el botón «atrás» del móvil lleva a Canales antes de salir de la app.
+        compose.onNodeWithTag("tab-me").performClick()
+        espera("los ajustes otra vez") { hay("Apariencia") }
+        atras()
+        espera("los canales con «atrás»") { hayTag("canales") }
+    }
+
+    @Test
+    fun `canales y privados cada uno en su sitio`() {
+        entrar()
+        val servidor = ircd.session()
+
+        // 1. Entrar en otro canal escribiendo su nombre, aunque se olvide la almohadilla.
+        compose.onNodeWithTag("nuevo").performClick()
+        espera("la hoja para entrar en un canal") { hayTag("destino") }
+        compose.onNodeWithTag("destino").performTextInput("musica")
+        compose.onNodeWithTag("ir").performClick()
+        ircd.expect("la entrada en #musica") { it == "JOIN #musica" }
+        espera("el canal nuevo abierto") { hayTag("escribir") && hay("#musica") }
+        compose.onNodeWithContentDescription("Volver").performClick()
+        espera("los dos canales en la lista") { hayTag("canales") && hay("#general") && hay("#musica") }
+
+        // 2. Privados empieza vacío y desde ahí mismo se puede escribir a alguien.
+        compose.onNodeWithTag("tab-privates").performClick()
+        espera("los privados, todavía ninguno") { hayTag("privados-vacio") }
+        captura("6-privados-vacio")
+        compose.onNodeWithText("Escribir a alguien").performClick()
+        espera("la hoja de nuevo privado") { hayTag("destino") }
+        compose.onNodeWithTag("destino").performTextInput("marta")
+        compose.onNodeWithTag("ir").performClick()
+        espera("el privado abierto") { hayTag("escribir") }
+        compose.onNodeWithTag("escribir").performTextInput("hola, Marta")
+        compose.onNodeWithTag("enviar").performClick()
+        ircd.expect("el privado enviado") { it == "PRIVMSG marta :hola, Marta" }
+        compose.onNodeWithContentDescription("Volver").performClick()
+        espera("el privado en su lista") { hayTag("privados") && hay("marta") }
+        assertFalse(hay("#general"))
+
+        // 3. Estando en Canales escribe otra persona: lo dice la pestaña de privados y salta un aviso.
+        compose.onNodeWithTag("tab-channels").performClick()
+        espera("los canales") { hayTag("canales") }
+        servidor.send(":Luis!l@casa PRIVMSG rogelio :¿estás por ahí?")
+        espera("el globo en la pestaña de privados") { seAnuncia("Privados, 1 mensaje privado sin leer") }
+        espera("el aviso") { avisos().size == 1 }
+
+        // 4. Al tocar el aviso se abre ese privado y, al volver, se está en Privados (no en Canales).
+        val abrir = shadowOf(avisos().single().contentIntent).savedIntent
+        compose.activityRule.scenario.onActivity {
+            val original = it.intent
+            InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(it, abrir)
+            // Las pruebas siguen la pista de la pantalla por el intent con el que se abrió: se deja como estaba,
+            // o al terminar se quedarían esperando para siempre a que se cierre.
+            it.intent = original
+        }
+        espera("el privado de Luis abierto") { enChat("¿estás por ahí?") }
+        atras()
+        espera("de vuelta en Privados") { hayTag("privados") && hay("Luis") && hay("marta") }
+        espera("sin pendientes") { !seAnuncia("Privados, 1 mensaje privado sin leer") }
+        atras()
+        espera("y de ahí a Canales") { hayTag("canales") }
+    }
+
+    @Test
+    fun `tu perfil - identidad, apodo de repuesto y reconectar`() {
+        entrar()
+
+        // 1. Se llega tocando tu círculo en «Yo».
+        compose.onNodeWithTag("tab-me").performClick()
+        espera("la pestaña Yo") { hayTag("perfil") }
+        compose.onNodeWithTag("perfil").performClick()
+        espera("la pantalla del perfil") { hay("Tu perfil") && hayTag("fila-ident") }
+        captura("7-perfil")
+
+        // 2. Apodo alternativo: no puede ser el mismo que el apodo, y los espacios no valen.
+        compose.onNodeWithTag("fila-alternativo").performClick()
+        espera("el diálogo del apodo alternativo") { hayTag("campo") }
+        compose.onNodeWithTag("campo").performTextReplacement("Rogelio")
+        espera("el aviso de que es el mismo") { hay("Tiene que ser distinto de tu apodo") }
+        compose.onNodeWithTag("guardar").assertIsNotEnabled()
+        compose.onNodeWithTag("campo").performTextReplacement("roge lio")
+        compose.onNodeWithTag("campo").assertTextContains("roge_lio")
+        compose.onNodeWithTag("guardar").performClick()
+        espera("el apodo alternativo guardado") { app.engine.config.value.settings.altNick == "roge_lio" && hay("roge_lio") }
+
+        // 3. Ident: se limpia lo que el servidor no admite, y como solo viaja al conectar se ofrece reconectar.
+        compose.onNodeWithTag("fila-ident").performClick()
+        espera("el diálogo del ident") { hayTag("campo") }
+        compose.onNodeWithTag("campo").performTextReplacement("José.98")
+        compose.onNodeWithTag("campo").assertTextContains("Jose.98")
+        captura("8-perfil-ident")
+        compose.onNodeWithTag("guardar").performClick()
+        espera("el aviso de reconectar") { hayTag("reconectar") }
+        assertEquals("Jose.98", app.engine.config.value.settings.username)
+        captura("9-perfil-reconectar")
+        compose.onNodeWithText("Reconectar ahora").performClick()
+        ircd.expect("la despedida") { it.startsWith("QUIT") }
+        ircd.expect("el ident nuevo al volver a conectar") { it.startsWith("USER Jose.98 ") }
+        espera("conectado otra vez") { app.engine.networks.value.firstOrNull()?.state == ConnState.CONNECTED }
+        espera("dentro del canal otra vez") { app.engine.buffer(general).value?.joined == true }
+        espera("el aviso de reconectar retirado") { !hayTag("reconectar") }
+        val servidor = ircd.session()
+
+        // 4. Apodo: se cambia en el momento.
+        compose.onNodeWithTag("fila-apodo").performClick()
+        espera("el diálogo del apodo") { hayTag("campo") }
+        compose.onNodeWithTag("campo").performTextReplacement("epos")
+        compose.onNodeWithTag("guardar").performClick()
+        ircd.expect("el cambio de apodo") { it == "NICK epos" }
+        espera("el apodo nuevo") { app.engine.networks.value.first().nick == "epos" && hay("epos") }
+
+        // 5. Si el que quieres está ocupado, lo dice; y lo coge sola en cuanto queda libre.
+        ircd.taken += "zoe"
+        compose.onNodeWithTag("fila-apodo").performClick()
+        espera("el diálogo del apodo otra vez") { hayTag("campo") }
+        compose.onNodeWithTag("campo").performTextReplacement("zoe")
+        compose.onNodeWithTag("guardar").performClick()
+        ircd.expect("el intento de cambio") { it == "NICK zoe" }
+        espera("el aviso de apodo ocupado") { hay("está ocupado") }
+        captura("10-perfil-apodo-ocupado")
+        assertEquals("epos", app.engine.networks.value.first().nick)
+        ircd.taken.clear()
+        servidor.send(":zoe!z@casa QUIT :hasta luego")
+        ircd.expect("la recuperación del apodo") { it == "NICK zoe" }
+        espera("el apodo recuperado") { app.engine.networks.value.first().nick == "zoe" && !hay("está ocupado") }
+
+        // 6. De vuelta en «Yo» con el apodo nuevo.
+        compose.onNodeWithContentDescription("Volver").performClick()
+        espera("de vuelta en Yo") { hayTag("perfil") && hay("zoe") }
     }
 }

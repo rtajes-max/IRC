@@ -1,7 +1,9 @@
 package es.rogertp.onda.ui.home
 
 import android.os.Build
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,7 +15,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldBuffer
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
@@ -29,7 +36,6 @@ import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -42,16 +48,23 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -62,7 +75,6 @@ import es.rogertp.onda.R
 import es.rogertp.onda.core.model.ChatStyle
 import es.rogertp.onda.core.model.ConnState
 import es.rogertp.onda.core.model.JoinPartMode
-import es.rogertp.onda.core.model.Nicks
 import es.rogertp.onda.core.model.ThemeMode
 import es.rogertp.onda.ui.components.NickAvatar
 import es.rogertp.onda.ui.components.SectionCard
@@ -70,12 +82,11 @@ import es.rogertp.onda.ui.components.SectionTitle
 import es.rogertp.onda.ui.components.SettingRow
 import es.rogertp.onda.ui.components.StatusDot
 
-/** Pestaña «Yo»: tu apodo, tu estado, tus redes y los ajustes, todo a la vista. */
+/** Pestaña «Yo»: tu apodo (al tocarlo, tu perfil), tu estado, tus redes y los ajustes, todo a la vista. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier) {
     val s = state.settings
-    var editNick by rememberSaveable { mutableStateOf(false) }
     var editAway by rememberSaveable { mutableStateOf(false) }
     var joinParts by rememberSaveable { mutableStateOf(false) }
     var networkSheet by rememberSaveable { mutableStateOf<String?>(null) }
@@ -85,7 +96,17 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
     Column(modifier.fillMaxSize()) {
         TopAppBar(title = { Text(stringResource(R.string.tab_yo), fontWeight = FontWeight.SemiBold) })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Todo el bloque (el círculo, el apodo y el lápiz) es un solo botón: lleva a «Tu perfil».
+            Row(
+                Modifier
+                    .padding(horizontal = 12.dp)
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable(onClickLabel = stringResource(R.string.editar_perfil), role = Role.Button) { actions.openProfile() }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("perfil"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 NickAvatar(state.nick.ifEmpty { "?" }, 72.dp)
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
@@ -99,8 +120,12 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Text(stringResource(R.string.editar_perfil_pista), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
-                FilledTonalIconButton(onClick = { editNick = true }) { Icon(Icons.Rounded.Edit, stringResource(R.string.cambiar_apodo)) }
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Edit, null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(20.dp))
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -115,19 +140,7 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
             }
 
             SectionTitle(stringResource(R.string.redes))
-            SectionCard {
-                for (n in state.networks) {
-                    SettingRow(
-                        title = n.name,
-                        subtitle = if (n.error.isNotEmpty() && n.state == ConnState.DISCONNECTED) n.error else networkStateText(n),
-                        subtitleColor = if (n.error.isNotEmpty() && n.state == ConnState.DISCONNECTED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        onClick = { networkSheet = n.id },
-                        leading = { StatusDot(n.state, Modifier.padding(horizontal = 6.dp)) },
-                        trailing = { Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                    )
-                }
-                SettingRow(title = stringResource(R.string.anadir_otra_red), icon = Icons.Rounded.Add, onClick = { actions.addNetwork() })
-            }
+            NetworksCard(state, actions, onNetwork = { networkSheet = it })
 
             SectionTitle(stringResource(R.string.apariencia))
             SectionCard {
@@ -253,17 +266,6 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
         }
     }
 
-    if (editNick) {
-        TextDialog(
-            title = stringResource(R.string.cambiar_apodo),
-            initial = state.nick,
-            label = stringResource(R.string.tu_apodo),
-            clean = Nicks::clean,
-            valid = { Nicks.valid(it) && it.length >= 2 },
-            onConfirm = { editNick = false; actions.setNick(it) },
-            onDismiss = { editNick = false },
-        )
-    }
     if (editAway) {
         TextDialog(
             title = stringResource(R.string.mensaje_ausencia),
@@ -301,16 +303,30 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
             confirmButton = { TextButton(onClick = { joinParts = false }) { Text(stringResource(R.string.cancelar)) } },
         )
     }
-    networkSheet?.let { id ->
-        val status = state.networks.firstOrNull { it.id == id }
-        if (status == null) networkSheet = null
-        else NetworkSheet(
-            status = status,
-            onConnect = { actions.connect(id) },
-            onDisconnect = { actions.disconnect(id) },
-            onConsole = { networkSheet = null; actions.openConsole(id) },
-            onEdit = { networkSheet = null; actions.editNetwork(id) },
-            onDismiss = { networkSheet = null },
+    networkSheet?.let { id -> NetworkSheet(id, state, actions, onDismiss = { networkSheet = null }) }
+}
+
+/** Tus redes, cada una con su estado, y la fila para añadir otra (de la lista de redes conocidas o a mano). */
+@Composable
+fun NetworksCard(state: HomeState, actions: HomeActions, onNetwork: (String) -> Unit, modifier: Modifier = Modifier) {
+    SectionCard(modifier) {
+        for (n in state.networks) {
+            val failed = n.error.isNotEmpty() && n.state == ConnState.DISCONNECTED
+            SettingRow(
+                title = n.name,
+                subtitle = if (failed) n.error else networkStateText(n),
+                subtitleColor = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = { onNetwork(n.id) },
+                leading = { StatusDot(n.state, Modifier.padding(horizontal = 6.dp)) },
+                trailing = { Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            )
+        }
+        SettingRow(
+            title = stringResource(if (state.networks.isEmpty()) R.string.anadir_red else R.string.anadir_otra_red),
+            subtitle = stringResource(R.string.anadir_otra_red_explicacion),
+            icon = Icons.Rounded.Add,
+            onClick = { actions.addNetwork() },
+            modifier = Modifier.testTag("anadir-red"),
         )
     }
 }
@@ -336,7 +352,10 @@ private fun <T> Choice(options: List<Pair<T, Int>>, selected: T, onSelect: (T) -
     }
 }
 
-/** Diálogo con un único campo de texto. */
+/**
+ * Diálogo con un único campo de texto. El teclado sale solo, con el cursor al final de lo que ya había.
+ * [error] devuelve por qué no vale lo escrito (o null si vale): se enseña bajo el campo y no deja guardar.
+ */
 @Composable
 fun TextDialog(
     title: String,
@@ -346,22 +365,57 @@ fun TextDialog(
     valid: (String) -> Boolean,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
+    explanation: String? = null,
+    placeholder: String? = null,
+    capitalization: KeyboardCapitalization = KeyboardCapitalization.None,
+    error: @Composable (String) -> String? = { null },
 ) {
-    var text by rememberSaveable { mutableStateOf(initial) }
+    // Se abre con el cursor al final de lo que ya había, listo para corregir o seguir escribiendo.
+    val field = rememberTextFieldState(initial)
+    val focus = remember { FocusRequester() }
+    val cleanNow by rememberUpdatedState(clean)
+    val cleaner = remember { InputTransformation { cleaned { cleanNow(it) } } }
+    val text = field.text.toString()
+    val problem = error(text)
+    val ok = problem == null && valid(text)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = clean(it) },
-                label = { Text(label) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Column {
+                if (explanation != null) {
+                    Text(explanation, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(12.dp))
+                }
+                OutlinedTextField(
+                    state = field,
+                    label = { Text(label) },
+                    placeholder = placeholder?.let { { Text(it) } },
+                    isError = problem != null,
+                    supportingText = problem?.let { { Text(it) } },
+                    inputTransformation = cleaner,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    keyboardOptions = KeyboardOptions(capitalization = capitalization, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                    onKeyboardAction = { if (ok) onConfirm(field.text.toString()) },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("campo"),
+                )
+            }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(text) }, enabled = valid(text)) { Text(stringResource(R.string.guardar)) } },
+        confirmButton = { TextButton(onClick = { onConfirm(field.text.toString()) }, enabled = ok, modifier = Modifier.testTag("guardar")) { Text(stringResource(R.string.guardar)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancelar)) } },
     )
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() }.getOrNull() }
+}
+
+/**
+ * Lo que se teclea o se pega pasa por [clean] antes de quedarse en el campo (letras que el servidor no
+ * admite, largo máximo…), y el cursor sigue donde iba en vez de saltar al final.
+ */
+private fun TextFieldBuffer.cleaned(clean: (String) -> String) {
+    val typed = asCharSequence().toString()
+    val text = clean(typed)
+    if (text == typed) return
+    val cursor = clean(typed.substring(0, selection.end.coerceIn(0, typed.length))).length
+    replace(0, length, text)
+    selection = TextRange(cursor.coerceAtMost(text.length))
 }

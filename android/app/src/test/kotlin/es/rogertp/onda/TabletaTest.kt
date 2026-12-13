@@ -1,6 +1,7 @@
 package es.rogertp.onda
 
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -72,10 +73,26 @@ class TabletaTest {
         espera("los mensajes") {
             compose.onAllNodes(hasText("¿te vienes?", substring = true) and hasAnyAncestor(hasTestTag("mensajes"))).fetchSemanticsNodes().isNotEmpty()
         }
-        espera("el privado en la lista") { hay("Marta") }
+        // El privado se anuncia en la barra lateral, en su pestaña.
+        espera("el privado en la barra lateral") { compose.onAllNodes(hasContentDescription("Privados, 1 mensaje privado sin leer")).fetchSemanticsNodes().isNotEmpty() }
         // La lista sigue a la vista con el chat abierto marcado.
-        espera("la lista a la vez") { compose.onAllNodes(hasTestTag("chats")).fetchSemanticsNodes().isNotEmpty() }
+        espera("la lista a la vez") { compose.onAllNodes(hasTestTag("canales")).fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
         captureScreenRoboImage("build/capturas/tableta-2-chat.png")
+
+        // Privados en la lista de la izquierda, con la conversación que estaba abierta todavía al lado.
+        compose.onNodeWithTag("tab-privates").performClick()
+        espera("los privados") { compose.onAllNodes(hasTestTag("privados")).fetchSemanticsNodes().isNotEmpty() && hay("Marta") }
+        espera("el canal sigue al lado") { compose.onAllNodes(hasTestTag("escribir")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        captureScreenRoboImage("build/capturas/tableta-3-privados.png")
+
+        // El perfil se abre al lado, sin tapar los ajustes.
+        compose.onNodeWithTag("tab-me").performClick()
+        espera("la pestaña Yo") { compose.onAllNodes(hasTestTag("perfil")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("perfil").performClick()
+        espera("el perfil al lado") { hay("Tu perfil") && hay("Apariencia") }
+        compose.waitForIdle()
+        captureScreenRoboImage("build/capturas/tableta-4-perfil.png")
     }
 }

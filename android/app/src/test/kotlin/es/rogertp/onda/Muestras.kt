@@ -101,6 +101,7 @@ object Muestras {
 
     val chats = listOf(
         chat("#general", BufferKind.CHANNEL, "¡nos vemos luego!", "Eva", 1, unread = 3, mentions = 1),
+        chat("marta", BufferKind.QUERY, "¿te apuntas el viernes a la partida?", "marta", 6, unread = 2),
         chat("ana", BufferKind.QUERY, "hecho, ya está 😀", "rogelio", 20, self = true),
         chat("#partida", BufferKind.CHANNEL, "empezamos a las 18:00, traed los dados", "marta", 47, unread = 12),
         chat("#musica", BufferKind.CHANNEL, "pone otra de Extremoduro", "pepe", 95, lineKind = LineKind.ACTION),
@@ -141,5 +142,17 @@ object Muestras {
     val inicioConectando = inicio.copy(
         chats = emptyList(),
         networks = listOf(NetworkStatus("rogernet", "RogerNet", ConnState.CONNECTING, nick = "rogelio")),
+    )
+
+    /** Recién llegado: en un canal, sin privados todavía. */
+    val inicioSinPrivados = inicio.copy(chats = chats.filter { it.kind == BufferKind.CHANNEL }.map { it.copy(mentions = 0) })
+
+    /** Dos redes, y en una el apodo está ocupado: se entra con el de repuesto hasta que quede libre. */
+    val perfilOcupado = inicio.copy(
+        settings = Settings(nick = "rogelio", altNick = "roge", username = "rogelio", realname = "Rogelio, el de Vigo", quitMessage = "¡Hasta luego!"),
+        networks = listOf(
+            NetworkStatus("rogernet", "RogerNet", ConnState.CONNECTED, nick = "rogelio", lagMs = 48, hasHistory = true),
+            NetworkStatus("chatzona", "ChatZona", ConnState.CONNECTED, nick = "roge", lagMs = 120, pendingNick = "rogelio"),
+        ),
     )
 }

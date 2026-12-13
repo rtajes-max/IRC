@@ -53,7 +53,9 @@ import es.rogertp.onda.core.engine.ChatEngine
 import es.rogertp.onda.core.engine.EngineEvent
 import es.rogertp.onda.core.model.AppConfig
 import es.rogertp.onda.core.model.BufferId
+import es.rogertp.onda.core.model.BufferKind
 import es.rogertp.onda.core.model.Catalog
+import es.rogertp.onda.core.model.ChatSummary
 import es.rogertp.onda.core.model.Settings
 import es.rogertp.onda.ui.chat.ChatActions
 import es.rogertp.onda.ui.chat.ChatScreen
@@ -67,6 +69,7 @@ import es.rogertp.onda.ui.home.HomeState
 import es.rogertp.onda.ui.home.HomeTab
 import es.rogertp.onda.ui.home.HomeTabContent
 import es.rogertp.onda.ui.network.NetworkEditorScreen
+import es.rogertp.onda.ui.profile.ProfileScreen
 import es.rogertp.onda.ui.sheets.NetworkPickerSheet
 import es.rogertp.onda.ui.theme.OndaTheme
 import es.rogertp.onda.ui.welcome.WelcomeScreen
@@ -96,11 +99,24 @@ private sealed interface Dest {
         override val key = "chat:$id"
     }
 
+    /** «Tu perfil»: la identidad y las redes. */
+    data object Profile : Dest {
+        override val depth = 2
+        override val key = "perfil"
+    }
+
     /** [network] vacío = red nueva. */
     data class Editor(val network: String) : Dest {
-        override val depth = 2
+        override val depth = 3
         override val key = "red:$network"
     }
+}
+
+/** La pestaña en la que se lista el chat [id]: los canales en una y los privados en otra (la consola, en ninguna). */
+private fun tabOf(id: BufferId, chats: List<ChatSummary>): HomeTab? {
+    if (id.isStatus) return null
+    val kind = chats.firstOrNull { it.id == id }?.kind ?: if ((id.key.firstOrNull() ?: ' ') in "#&+!") BufferKind.CHANNEL else BufferKind.QUERY
+    return HomeTab.of(kind)
 }
 
 /**
@@ -135,9 +151,10 @@ fun OndaRoot(
 
 @Composable
 private fun Main(engine: ChatEngine, config: AppConfig, version: String, openRequest: MutableStateFlow<BufferId?>) {
-    var tab by rememberSaveable { mutableStateOf(HomeTab.CHATS) }
+    var tab by rememberSaveable { mutableStateOf(HomeTab.CHANNELS) }
     var chatKey by rememberSaveable { mutableStateOf<String?>(null) }
     var editor by rememberSaveable { mutableStateOf<String?>(null) }
+    var profile by rememberSaveable { mutableStateOf(false) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var sheetRequest by remember { mutableStateOf<ChatSheet?>(null) }
     val snackbar = remember { SnackbarHostState() }
@@ -162,7 +179,10 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
         val id = request ?: return@LaunchedEffect
         chatKey = id.toString()
         editor = null
+        profile = false
         picking = false
+        // Al volver atrás desde el chat, se cae en la lista donde está (canales o privados).
+        tabOf(id, engine.chats.value)?.let { tab = it }
         openRequest.value = null
     }
 
@@ -172,6 +192,10 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
                 is EngineEvent.OpenChat -> {
                     chatKey = event.buffer.toString()
                     editor = null
+                    profile = false
+                    // Un privado abierto desde un canal (o al revés) deja a la vista su lista; si se estaba
+                    // explorando canales o en los ajustes, al volver se sigue allí.
+                    if (tab == HomeTab.CHANNELS || tab == HomeTab.PRIVATES) tabOf(event.buffer, engine.chats.value)?.let { tab = it }
                 }
                 is EngineEvent.Renamed -> if (chatKey == event.from.toString()) chatKey = event.to.toString()
                 is EngineEvent.ShowWhois -> sheetRequest = ChatSheet.User(event.nick)
@@ -186,6 +210,7 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
         object : HomeActions {
             override fun openChat(id: BufferId) {
                 chatKey = id.toString()
+                profile = false
             }
 
             override fun newChat(network: String, target: String) {
@@ -194,6 +219,7 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
 
             override fun openConsole(network: String) {
                 chatKey = BufferId.status(network).toString()
+                profile = false
             }
 
             override fun connect(network: String) {
@@ -226,6 +252,19 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
 
             override fun editNetwork(id: String) {
                 editor = id
+            }
+
+            override fun removeNetwork(id: String) {
+                engine.removeNetwork(id)
+                if (chatKey?.let { BufferId.parse(it)?.network } == id) chatKey = null
+            }
+
+            override fun openProfile() {
+                profile = true
+            }
+
+            override fun reconnect() {
+                engine.reconnect()
             }
 
             override fun setMuted(id: BufferId, muted: Boolean) {
@@ -275,12 +314,14 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
         val editorPane: @Composable (String) -> Unit = { id ->
             EditorPane(engine, config, id, onDone = { editor = null })
         }
+        val profilePane: @Composable () -> Unit = { ProfileScreen(state, actions, onBack = { profile = false }) }
 
         if (twoPane) {
+            BackHandler(enabled = editor == null && !profile && tab != HomeTab.CHANNELS) { tab = HomeTab.CHANNELS }
+            BackHandler(enabled = editor == null && profile) { profile = false }
             BackHandler(enabled = editor != null) { editor = null }
-            BackHandler(enabled = editor == null && tab != HomeTab.CHATS) { tab = HomeTab.CHATS }
             Row(Modifier.fillMaxSize()) {
-                HomeRail(tab, state.unread, onTab = { tab = it })
+                HomeRail(tab, state, onTab = { tab = it })
                 Box(Modifier.width(listWidth).fillMaxHeight()) {
                     holder.SaveableStateProvider(Dest.Home.key) {
                         HomeTabContent(tab, state, actions, onTab = { tab = it }, selected = chat, withRail = true)
@@ -291,6 +332,7 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
                     val shown = editor
                     when {
                         shown != null -> holder.SaveableStateProvider(Dest.Editor(shown).key) { editorPane(shown) }
+                        profile -> holder.SaveableStateProvider(Dest.Profile.key) { profilePane() }
                         chat != null -> holder.SaveableStateProvider(Dest.Chat(chat).key) { chatPane(chat, null) }
                         else -> EmptyState(
                             title = stringResource(R.string.elige_chat),
@@ -305,21 +347,24 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
             val shown = editor
             val dest: Dest = when {
                 shown != null -> Dest.Editor(shown)
+                profile -> Dest.Profile
                 chat != null -> Dest.Chat(chat)
                 else -> Dest.Home
             }
             BackHandler(enabled = dest is Dest.Editor) { editor = null }
+            BackHandler(enabled = dest is Dest.Profile) { profile = false }
             BackHandler(enabled = dest is Dest.Chat) { chatKey = null }
-            BackHandler(enabled = dest is Dest.Home && tab != HomeTab.CHATS) { tab = HomeTab.CHATS }
+            BackHandler(enabled = dest is Dest.Home && tab != HomeTab.CHANNELS) { tab = HomeTab.CHANNELS }
             Row(Modifier.fillMaxSize()) {
                 if (rail) {
                     HomeRail(
                         tab,
-                        state.unread,
+                        state,
                         onTab = {
                             tab = it
                             chatKey = null
                             editor = null
+                            profile = false
                         },
                     )
                 }
@@ -342,6 +387,7 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
                                 HomeScreen(state, actions, tab, onTab = { tab = it })
                             }
                             is Dest.Chat -> chatPane(d.id) { chatKey = null }
+                            Dest.Profile -> profilePane()
                             is Dest.Editor -> editorPane(d.network)
                         }
                     }

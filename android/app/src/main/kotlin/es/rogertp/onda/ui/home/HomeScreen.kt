@@ -8,6 +8,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -26,25 +27,38 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import es.rogertp.onda.R
 import es.rogertp.onda.core.model.BufferId
+import es.rogertp.onda.core.model.BufferKind
 import es.rogertp.onda.core.model.ChannelListState
 import es.rogertp.onda.core.model.ChatSummary
 import es.rogertp.onda.core.model.NetworkConfig
 import es.rogertp.onda.core.model.NetworkStatus
 import es.rogertp.onda.core.model.Settings
 import es.rogertp.onda.ui.components.OndaLogo
+import es.rogertp.onda.ui.theme.Onda
+import es.rogertp.onda.ui.theme.onMention
 
 enum class HomeTab(val label: Int, val icon: ImageVector) {
-    CHATS(R.string.tab_chats, Icons.AutoMirrored.Rounded.Chat),
+    CHANNELS(R.string.tab_canales, Icons.Rounded.Tag),
+    PRIVATES(R.string.tab_privados, Icons.AutoMirrored.Rounded.Chat),
     EXPLORE(R.string.tab_explorar, Icons.Rounded.Explore),
     ME(R.string.tab_yo, Icons.Rounded.Person),
+    ;
+
+    companion object {
+        /** La pestaña en la que se lista un chat de ese tipo. */
+        fun of(kind: BufferKind): HomeTab = if (kind == BufferKind.QUERY) PRIVATES else CHANNELS
+    }
 }
 
-/** Todo lo que pintan las tres pestañas de inicio. */
+/** Todo lo que pintan las pestañas de inicio. */
 @Immutable
 data class HomeState(
     val chats: List<ChatSummary> = emptyList(),
@@ -60,8 +74,24 @@ data class HomeState(
     /** El ahorro de batería puede cortar la conexión con la pantalla apagada. */
     val batteryLimited: Boolean = false,
 ) {
-    val unread: Int get() = chats.sumOf { if (it.muted) it.mentions else it.unread }
     val nick: String get() = networks.firstOrNull { it.nick.isNotEmpty() }?.nick ?: settings.nick
+
+    /** Tus canales, siempre en el mismo orden (por red y nombre): así no cambian de sitio con cada mensaje. */
+    val channels: List<ChatSummary> by lazy {
+        chats.filter { it.kind == BufferKind.CHANNEL }.sortedWith(compareBy({ it.networkName.lowercase() }, { it.title.trimStart('#', '&', '+', '!').lowercase() }))
+    }
+
+    /** Tus privados, el más reciente arriba. */
+    val privates: List<ChatSummary> by lazy { chats.filter { it.kind == BufferKind.QUERY } }
+
+    /** Veces que te han nombrado en canales sin que lo hayas visto. */
+    val channelMentions: Int get() = channels.sumOf { it.mentions }
+
+    /** Hay mensajes sin leer en algún canal que no está silenciado. */
+    val channelNews: Boolean get() = channels.any { !it.muted && it.unread > 0 }
+
+    /** Mensajes privados sin leer. */
+    val privateUnread: Int get() = privates.sumOf { if (it.muted) 0 else it.unread }
 }
 
 interface HomeActions {
@@ -76,6 +106,13 @@ interface HomeActions {
     fun setAway(away: Boolean) {}
     fun addNetwork() {}
     fun editNetwork(id: String) {}
+    fun removeNetwork(id: String) {}
+
+    /** Abre «Tu perfil»: la identidad (apodo, ident, nombre real…) y las redes. */
+    fun openProfile() {}
+
+    /** Corta y vuelve a conectar, para estrenar el ident o el nombre real nuevos. */
+    fun reconnect() {}
     fun setMuted(id: BufferId, muted: Boolean) {}
     fun closeChat(id: BufferId) {}
     fun allowNotifications() {}
@@ -102,10 +139,10 @@ fun HomeScreen(
                     NavigationBarItem(
                         selected = t == tab,
                         onClick = { onTab(t) },
-                        icon = { TabIcon(t, state.unread) },
+                        icon = { TabIcon(t, state) },
                         label = { TabLabel(t, t == tab) },
                         colors = NavigationBarItemDefaults.colors(selectedTextColor = MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.testTag("tab-${t.name.lowercase()}"),
+                        modifier = Modifier.testTag("tab-${t.name.lowercase()}").announcing(tabAnnouncement(t, state)),
                     )
                 }
             }
@@ -119,15 +156,16 @@ fun HomeScreen(
 
 /** La barra lateral de las tabletas. */
 @Composable
-fun HomeRail(tab: HomeTab, unread: Int, onTab: (HomeTab) -> Unit, modifier: Modifier = Modifier) {
+fun HomeRail(tab: HomeTab, state: HomeState, onTab: (HomeTab) -> Unit, modifier: Modifier = Modifier) {
     NavigationRail(modifier = modifier, header = { OndaLogo(40.dp, Modifier.padding(vertical = 12.dp)) }) {
         for (t in HomeTab.entries) {
             NavigationRailItem(
                 selected = t == tab,
                 onClick = { onTab(t) },
-                icon = { TabIcon(t, unread) },
+                icon = { TabIcon(t, state) },
                 label = { TabLabel(t, t == tab) },
                 colors = NavigationRailItemDefaults.colors(selectedTextColor = MaterialTheme.colorScheme.primary),
+                modifier = Modifier.testTag("tab-${t.name.lowercase()}").announcing(tabAnnouncement(t, state)),
             )
         }
     }
@@ -139,14 +177,51 @@ private fun TabLabel(tab: HomeTab, selected: Boolean) {
     Text(stringResource(tab.label), fontWeight = if (selected) FontWeight.SemiBold else null)
 }
 
+/**
+ * El icono de la pestaña con lo que hay pendiente. Un número es algo dirigido a ti (privados sin leer, veces que
+ * te han nombrado en un canal); un punto, que hay conversación nueva en tus canales.
+ */
 @Composable
-private fun TabIcon(tab: HomeTab, unread: Int) {
-    if (tab == HomeTab.CHATS && unread > 0) {
-        BadgedBox(badge = { Badge { Text(if (unread > 99) "99+" else unread.toString()) } }) { Icon(tab.icon, null) }
-    } else {
-        Icon(tab.icon, null)
+private fun TabIcon(tab: HomeTab, state: HomeState) {
+    when (tab) {
+        HomeTab.PRIVATES -> {
+            val n = state.privateUnread
+            if (n == 0) Icon(tab.icon, null) else BadgedBox(badge = { Badge { Text(count(n)) } }) { Icon(tab.icon, null) }
+        }
+        HomeTab.CHANNELS -> {
+            val n = state.channelMentions
+            when {
+                n > 0 -> BadgedBox(badge = { Badge(containerColor = Onda.colors.mention, contentColor = Onda.colors.onMention) { Text(count(n)) } }) { Icon(tab.icon, null) }
+                state.channelNews -> BadgedBox(badge = { Badge(containerColor = MaterialTheme.colorScheme.primary) }) { Icon(tab.icon, null) }
+                else -> Icon(tab.icon, null)
+            }
+        }
+        else -> Icon(tab.icon, null)
     }
 }
+
+/**
+ * Lo mismo que cuenta el globo, con palabras, para quien usa un lector de pantalla: «Privados, 2 mensajes
+ * privados sin leer». Va en la pestaña entera porque la barra no deja hablar al icono cuando hay etiqueta.
+ * Null si no hay nada pendiente (entonces basta el nombre de la pestaña).
+ */
+@Composable
+private fun tabAnnouncement(tab: HomeTab, state: HomeState): String? {
+    val pending = when (tab) {
+        HomeTab.PRIVATES -> state.privateUnread.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.privados_pendientes, it, it) }
+        HomeTab.CHANNELS -> when {
+            state.channelMentions > 0 -> pluralStringResource(R.plurals.menciones_pendientes, state.channelMentions, state.channelMentions)
+            state.channelNews -> stringResource(R.string.hay_mensajes_nuevos)
+            else -> null
+        }
+        else -> null
+    } ?: return null
+    return stringResource(tab.label) + ", " + pending
+}
+
+private fun Modifier.announcing(text: String?): Modifier = if (text == null) this else semantics { contentDescription = text }
+
+private fun count(n: Int): String = if (n > 99) "99+" else n.toString()
 
 @Composable
 fun HomeTabContent(
@@ -163,7 +238,8 @@ fun HomeTabContent(
     val holder = rememberSaveableStateHolder()
     holder.SaveableStateProvider(tab.name) {
         when (tab) {
-            HomeTab.CHATS -> ChatsTab(state, actions, onExplore = { onTab(HomeTab.EXPLORE) }, modifier = modifier, selected = selected, logo = !withRail)
+            HomeTab.CHANNELS -> ChatsTab(state, actions, BufferKind.CHANNEL, onExplore = { onTab(HomeTab.EXPLORE) }, modifier = modifier, selected = selected, logo = !withRail)
+            HomeTab.PRIVATES -> ChatsTab(state, actions, BufferKind.QUERY, onExplore = { onTab(HomeTab.EXPLORE) }, modifier = modifier, selected = selected, logo = !withRail)
             HomeTab.EXPLORE -> ExploreTab(state, actions, modifier = modifier)
             HomeTab.ME -> MeTab(state, actions, modifier = modifier)
         }

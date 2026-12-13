@@ -119,6 +119,9 @@ data class OndaColors(
     fun nick(nick: String): Color = nicks[nickIndex(nick)]
 }
 
+/** El color de lo que se escribe encima del color de las menciones (el «@» de la lista, el número de la pestaña). */
+val OndaColors.onMention: Color get() = if (dark) Color(0xFF2B1700) else Color.White
+
 /** Fondo de los avatares: tonos vivos que funcionan con letra blanca en ambos temas. */
 val AvatarColors = listOf(
     Color(0xFFC2364A), Color(0xFFC2185B), Color(0xFF8E24AA), Color(0xFF5E35B1), Color(0xFF3949AB), Color(0xFF1E6FD0),

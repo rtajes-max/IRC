@@ -2,6 +2,6 @@
 <!-- En tabletas, los textos que nombran el aparato dicen «tableta». -->
 <resources>
     <string name="bienvenida_lema">Canales, gente y conversación.\nEl chat de siempre, ahora en tu tableta.</string>
-    <string name="tema_sistema">El de la tableta</string>
+    <string name="tema_sistema">Auto</string>
     <string name="colores_sistema_explicacion">Usa los colores de la tableta en vez del azul de Onda.</string>
 </resources>
