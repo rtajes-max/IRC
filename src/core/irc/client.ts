@@ -41,14 +41,56 @@ export interface MessageEvent {
   self: boolean;
   time: Date;
   history: boolean;
+  /** Si llegó dentro de un lote de historial, el chat (canal o interlocutor) al que pertenece ese historial. */
+  historyOf?: string;
+  /** Y el número de ese lote (véase `Batch.id`). */
+  historyBatch?: number;
   hostmask: string;
   tags: Record<string, string>;
 }
+
+/**
+ * Algo que pasó antes en un chat (alguien entró, cambió el tema…) y que el servidor cuenta dentro del
+ * historial cuando se le pide `draft/event-playback`. Es solo un relato: el estado actual no cambia.
+ */
+export type PastEvent = {
+  /** Chat cuyo historial se está recibiendo. */
+  target: string;
+  /** Número del lote de historial en el que llegó (véase `Batch.id`). */
+  batch: number;
+  /** Quién lo hizo. */
+  nick: string;
+  hostmask: string;
+  time: Date;
+  msgid: string;
+  /** ¿Fuiste tú, con tu apodo de ahora? En una expulsión, si te expulsaron a ti; en un cambio de apodo, si es uno de los tuyos. */
+  self: boolean;
+} & (
+  | { type: 'join' }
+  | { type: 'part' | 'quit'; reason: string }
+  | { type: 'kick'; victim: string; reason: string }
+  | { type: 'nick'; newNick: string }
+  | { type: 'topic'; topic: string }
+  | { type: 'mode'; modes: string; args: string[] }
+);
+
+/** Un lote de líneas que el servidor manda juntas; el de historial dice además de qué chat es. */
+interface Batch {
+  type: string;
+  target: string;
+  /** Número propio de cada lote recibido: el servidor repite sus referencias de una conexión a otra. */
+  id: number;
+}
+
+let batchCount = 0;
 
 const WANTED_CAPS = [
   'server-time', 'message-tags', 'multi-prefix', 'away-notify', 'account-notify', 'extended-join',
   'chghost', 'batch', 'echo-message', 'cap-notify', 'userhost-in-names', 'account-tag', 'setname',
   'invite-notify', 'draft/chathistory', 'chathistory',
+  // Con ella, el historial trae los sucesos antiguos tal cual (JOIN, PART, QUIT…); sin ella, Ergo los cuenta
+  // con mensajes en inglés de «HistServ».
+  'draft/event-playback',
 ];
 
 /** Cliente IRC con negociación de capacidades IRCv3, SASL PLAIN y seguimiento de estado. */
@@ -111,7 +153,7 @@ export class IrcClient extends EventEmitter {
   private inbuf: Buffer = Buffer.alloc(0);
   private capPending = 0;
   private capLsBuffer: string[] = [];
-  private batches = new Map<string, string>();
+  private batches = new Map<string, Batch>();
   private prefixModes = 'ov';
   private prefixChars = '@+';
   private queue: string[] = [];
@@ -376,8 +418,22 @@ export class IrcClient extends EventEmitter {
     return [...new Set(p)].sort((a, b) => this.prefixChars.indexOf(a) - this.prefixChars.indexOf(b)).join('');
   }
 
+  /** El lote de historial (chathistory o la reproducción de un bouncer) en el que viene un mensaje, si viene en uno. */
+  private historyBatch(msg: IrcMessage): Batch | undefined {
+    const batch = msg.tags.batch ? this.batches.get(msg.tags.batch) : undefined;
+    return batch && /chathistory|playback/.test(batch.type) ? batch : undefined;
+  }
+
   private handle(msg: IrcMessage): void {
     const p = msg.params;
+    // Lo que viene dentro del historial y no es un mensaje ya pasó: se cuenta, pero no cambia nada de ahora.
+    if (msg.command !== 'PRIVMSG' && msg.command !== 'NOTICE' && msg.command !== 'BATCH') {
+      const past = this.historyBatch(msg);
+      if (past) {
+        this.handlePast(msg, past);
+        return;
+      }
+    }
     switch (msg.command) {
       case 'PING':
         this.sendNow(formatMessage('PONG', [p[p.length - 1] ?? '']));
@@ -489,7 +545,10 @@ export class IrcClient extends EventEmitter {
         }
         const ch = this.channel(name);
         ch?.users.set(ircLower(msg.nick), { nick: msg.nick, prefix: '' });
-        this.emit('join', { nick: msg.nick, channel: name, hostmask: `${msg.user}@${msg.host}`, account: p[1] ?? '', time: this.msgTime(msg), self: this.isMe(msg.nick) });
+        this.emit('join', {
+          nick: msg.nick, channel: name, hostmask: `${msg.user}@${msg.host}`, account: p[1] ?? '', time: this.msgTime(msg), msgid: msg.tags.msgid ?? '',
+          self: this.isMe(msg.nick),
+        });
         return;
       }
       case 'PART': {
@@ -497,7 +556,7 @@ export class IrcClient extends EventEmitter {
         const self = this.isMe(msg.nick);
         this.channel(name)?.users.delete(ircLower(msg.nick));
         if (self) this.channels.delete(ircLower(name));
-        this.emit('part', { nick: msg.nick, channel: name, reason: p[1] ?? '', hostmask: `${msg.user}@${msg.host}`, time: this.msgTime(msg), self });
+        this.emit('part', { nick: msg.nick, channel: name, reason: p[1] ?? '', hostmask: `${msg.user}@${msg.host}`, time: this.msgTime(msg), msgid: msg.tags.msgid ?? '', self });
         return;
       }
       case 'KICK': {
@@ -505,13 +564,13 @@ export class IrcClient extends EventEmitter {
         const self = this.isMe(victim);
         this.channel(name)?.users.delete(ircLower(victim));
         if (self) this.channels.delete(ircLower(name));
-        this.emit('kick', { nick: msg.nick, channel: name, victim, reason, time: this.msgTime(msg), self });
+        this.emit('kick', { nick: msg.nick, channel: name, victim, reason, time: this.msgTime(msg), msgid: msg.tags.msgid ?? '', self });
         return;
       }
       case 'QUIT': {
         const affected: string[] = [];
         for (const ch of this.channels.values()) if (ch.users.delete(ircLower(msg.nick))) affected.push(ch.name);
-        this.emit('quit', { nick: msg.nick, reason: p[0] ?? '', channels: affected, hostmask: `${msg.user}@${msg.host}`, time: this.msgTime(msg) });
+        this.emit('quit', { nick: msg.nick, reason: p[0] ?? '', channels: affected, hostmask: `${msg.user}@${msg.host}`, time: this.msgTime(msg), msgid: msg.tags.msgid ?? '' });
         return;
       }
       case 'NICK': {
@@ -527,7 +586,7 @@ export class IrcClient extends EventEmitter {
         }
         const self = this.isMe(msg.nick);
         if (self) this.nick = newNick;
-        this.emit('nick', { oldNick: msg.nick, newNick, channels: affected, self, time: this.msgTime(msg) });
+        this.emit('nick', { oldNick: msg.nick, newNick, channels: affected, self, time: this.msgTime(msg), msgid: msg.tags.msgid ?? '' });
         return;
       }
       case '353': {
@@ -555,7 +614,7 @@ export class IrcClient extends EventEmitter {
       case 'TOPIC': {
         const ch = this.channel(p[0]);
         if (ch) ch.topic = p[1] ?? '';
-        this.emit('topic', { channel: p[0], topic: p[1] ?? '', nick: msg.nick, initial: false, time: this.msgTime(msg) });
+        this.emit('topic', { channel: p[0], topic: p[1] ?? '', nick: msg.nick, initial: false, time: this.msgTime(msg), msgid: msg.tags.msgid ?? '' });
         return;
       }
       case 'MODE':
@@ -574,7 +633,7 @@ export class IrcClient extends EventEmitter {
       }
       case 'BATCH': {
         const ref = p[0] ?? '';
-        if (ref.startsWith('+')) this.batches.set(ref.slice(1), p[1] ?? '');
+        if (ref.startsWith('+')) this.batches.set(ref.slice(1), { type: p[1] ?? '', target: p[2] ?? '', id: ++batchCount });
         else if (ref.startsWith('-')) this.batches.delete(ref.slice(1));
         return;
       }
@@ -699,11 +758,63 @@ export class IrcClient extends EventEmitter {
       this.userModes = set;
       this.emit('umode', set);
     }
-    this.emit('mode', { nick: msg.nick || msg.prefix, target, modes, args, time: this.msgTime(msg) });
+    this.emit('mode', { nick: msg.nick || msg.prefix, target, modes, args, time: this.msgTime(msg), msgid: msg.tags.msgid ?? '' });
+  }
+
+  /**
+   * Un suceso antiguo que llega dentro de un lote de historial (con `draft/event-playback`). Solo se avisa de
+   * él con «past»: la lista de gente, el tema y los modos de ahora no se tocan. Lo que no sea un suceso de
+   * canal (TAGMSG, INVITE…) se descarta: un «está escribiendo» de ayer no significa nada hoy.
+   */
+  private handlePast(msg: IrcMessage, batch: Batch): void {
+    const p = msg.params;
+    const names = msg.command === 'QUIT' || msg.command === 'NICK' ? '' : p[0] ?? '';
+    const target = batch.target || (this.isChannel(names) ? names : '');
+    if (!target) return;
+    const base = {
+      target,
+      batch: batch.id,
+      nick: msg.nick || msg.prefix,
+      hostmask: msg.user ? `${msg.user}@${msg.host}` : '',
+      time: this.msgTime(msg),
+      msgid: msg.tags.msgid ?? '',
+      self: this.isMe(msg.nick),
+    };
+    let e: PastEvent;
+    switch (msg.command) {
+      case 'JOIN':
+        e = { ...base, type: 'join' };
+        break;
+      case 'PART':
+        e = { ...base, type: 'part', reason: p[1] ?? '' };
+        break;
+      case 'QUIT':
+        e = { ...base, type: 'quit', reason: p[0] ?? '' };
+        break;
+      case 'KICK':
+        e = { ...base, type: 'kick', victim: p[1] ?? '', reason: p[2] ?? '', self: this.isMe(p[1] ?? '') };
+        break;
+      case 'NICK':
+        e = { ...base, type: 'nick', newNick: p[0] ?? '', self: base.self || this.isMe(p[0] ?? '') };
+        break;
+      case 'TOPIC':
+        e = { ...base, type: 'topic', topic: p[1] ?? '' };
+        break;
+      case 'MODE':
+        if (!this.isChannel(names)) return;
+        e = { ...base, type: 'mode', modes: p[1] ?? '', args: p.slice(2) };
+        break;
+      default:
+        return;
+    }
+    this.emit('past', e);
   }
 
   private handleText(msg: IrcMessage): void {
-    const [rawTarget, text = ''] = msg.params;
+    const batch = this.historyBatch(msg);
+    // Ergo cuenta algunos sucesos antiguos de un privado con un PRIVMSG de «HistServ» que solo trae el texto:
+    // dentro del historial, un único parámetro es el texto y el destino es el chat del lote.
+    const [rawTarget, text = ''] = batch && msg.params.length === 1 ? [batch.target, msg.params[0]] : msg.params;
     const isNotice = msg.command === 'NOTICE';
     const self = this.isMe(msg.nick);
     const fromServer = !msg.user && msg.nick.includes('.');
@@ -712,13 +823,14 @@ export class IrcClient extends EventEmitter {
       : self
         ? rawTarget
         : msg.nick;
-    const batchType = msg.tags.batch ? this.batches.get(msg.tags.batch) ?? '' : '';
     const base = {
       from: msg.nick || msg.prefix,
       target,
       self,
       time: this.msgTime(msg),
-      history: /chathistory|playback/.test(batchType),
+      history: !!batch,
+      historyOf: batch?.target || undefined,
+      historyBatch: batch?.id,
       hostmask: msg.user ? `${msg.user}@${msg.host}` : '',
       tags: msg.tags,
     };
@@ -732,6 +844,8 @@ export class IrcClient extends EventEmitter {
         this.emit('message', { ...base, text: args, kind: 'action' } satisfies MessageEvent);
         return;
       }
+      // Un CTCP que viene del historial es de otro momento: ni se contesta ni se anota.
+      if (batch) return;
       if (isNotice) {
         this.emit('ctcpreply', { from: msg.nick, command: cmd, args });
         return;

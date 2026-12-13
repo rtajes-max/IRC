@@ -1,10 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import {
-  FORMAT_CODES, formatCode, historyStep, inputIgnores, nextSort, normalizeChannels, pushRecent, shouldComplete, visibleChannels, withMention,
+  FORMAT_CODES, countsAsUnread, formatCode, historyStep, inputIgnores, nextSort, normalizeChannels, pushRecent, shouldComplete, visibleChannels, withMention,
 } from '../src/renderer/logic';
 
 const k = (key: string, mods: Partial<{ ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }> = {}) => ({
   key, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...mods,
+});
+
+describe('mensajes sin leer', () => {
+  it('solo cuenta lo que otra persona dice ahora', () => {
+    expect(countsAsUnread({ kind: 'msg' })).toBe(true);
+    expect(countsAsUnread({ kind: 'action' })).toBe(true);
+    expect(countsAsUnread({ kind: 'notice' })).toBe(true);
+    // Lo tuyo y lo que trae el historial no son novedades.
+    expect(countsAsUnread({ kind: 'msg', self: true })).toBe(false);
+    expect(countsAsUnread({ kind: 'msg', history: true })).toBe(false);
+    // Los sucesos del canal y las notas tampoco, pasen ahora o los cuente el historial.
+    for (const kind of ['join', 'part', 'quit', 'kick', 'nick', 'topic', 'mode', 'info'] as const) {
+      expect(countsAsUnread({ kind })).toBe(false);
+      expect(countsAsUnread({ kind, history: true })).toBe(false);
+    }
+  });
 });
 
 describe('teclado de la caja de texto', () => {

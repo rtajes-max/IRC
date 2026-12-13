@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { DccChat, DccOffer, DccReceive, DccSend, parseDccOffer, parseDccResume } from './dcc';
-import { IrcClient, MessageEvent } from './irc/client';
+import { IrcClient, MessageEvent, PastEvent } from './irc/client';
 import { stripFormatting } from './irc/formatting';
 import { IrcMessage, ircLower } from './irc/message';
 import { Logger } from './logs';
@@ -24,7 +24,29 @@ import {
 interface Buffer {
   name: string;
   type: BufferType;
+  /** Las últimas líneas escritas en la ventana, para no repetirlas cuando el historial las vuelve a traer. */
+  shown: Shown[];
+  /** Los identificadores (msgid) de esas líneas. */
+  msgids: Set<string>;
 }
+
+/** Lo que se recuerda de una línea ya escrita en una ventana. */
+interface Shown {
+  kind: LineKind;
+  nick: string;
+  text: string;
+  time: number;
+  msgid: string;
+  /** Lote de historial en el que llegó (0 si llegó en directo). */
+  batch: number;
+  /** Último lote de historial que la trajo repetida: cada línea escrita explica una sola repetición por lote. */
+  matched: number;
+}
+
+/** Líneas que se recuerdan de cada ventana: las mismas que conserva la interfaz. */
+const SHOWN_MAX = 2000;
+/** Margen para reconocer una línea del historial que llega sin identificador (o que se escribió sin él). */
+const REPEAT_WINDOW = 2000;
 
 interface Session {
   sid: string;
@@ -77,6 +99,25 @@ export { banMask } from './chanops';
 
 /** Tiempo durante el que se sigue mostrando la entrada o salida de alguien que ha hablado. */
 export const TALKER_WINDOW = 10 * 60 * 1000;
+
+// Textos de los sucesos de un canal: los mismos para lo que pasa ahora y para lo que el historial cuenta que pasó.
+const withReason = (reason: string): string => (reason ? ` (${reason})` : '');
+const joinText = (nick: string, channel: string): string => `${nick} ha entrado en ${channel}`;
+const partText = (nick: string, channel: string, reason: string): string => `${nick} ha salido de ${channel}${withReason(reason)}`;
+const quitText = (nick: string, reason: string): string => `${nick} ha abandonado el IRC${withReason(reason)}`;
+const kickText = (victim: string, channel: string, by: string, reason: string): string =>
+  `${victim} ha sido expulsado de ${channel} por ${by}${withReason(reason)}`;
+const nickText = (oldNick: string, newNick: string, self: boolean): string => (self ? `Ahora eres ${newNick}` : `${oldNick} ahora es ${newNick}`);
+const topicText = (nick: string, topic: string): string => `${nick} ha cambiado el tema a: ${topic}`;
+
+/**
+ * «HistServ» es el servicio con el que Ergo, a quien no ha pedido `draft/event-playback`, cuenta dentro del
+ * historial lo que pasó en un canal («ana joined the channel»). Se exige su identidad completa: en una red con
+ * otro servidor (UnrealIRCd, InspIRCd…) cualquiera puede llevar ese apodo y lo suyo sí son mensajes.
+ */
+const isHistServ = (m: MessageEvent): boolean => m.history && ircLower(m.from) === 'histserv' && m.hostmask.toLowerCase() === 'histserv@localhost';
+/** Cómo cuenta «HistServ» que alguien entró, salió o se desconectó (lo escribe en inglés). */
+const HISTSERV_COMING = /^(\S+) (?:(?:\[account: [^\]]*\] )?joined the channel|left the channel(?: \(.*\))?|quit(?: \(.*\))?)$/;
 
 interface DccEntry {
   info: DccInfo;
@@ -414,10 +455,13 @@ export class AppCore extends EventEmitter implements MslHost {
     this.active = { sid, buffer };
   }
 
-  private line(sid: string, buffer: string, kind: LineKind, text: string, extra: Partial<Line> = {}): void {
+  /** Escribe una línea en una ventana. `batch` es el lote de historial en el que llegó (0 si pasa ahora). */
+  private line(sid: string, buffer: string, kind: LineKind, text: string, extra: Partial<Line> = {}, batch = 0): void {
     const line: Line = { time: Date.now(), kind, text, ...extra };
-    this.ui({ type: 'line', sid, buffer, line });
     const s = this.sessions.get(sid);
+    const b = s?.buffers.get(ircLower(buffer));
+    if (b && this.repeated(b, line, batch)) return;
+    this.ui({ type: 'line', sid, buffer, line });
     if (!s || buffer === STATUS || line.history) return;
     const plain = stripFormatting(text);
     let out: string;
@@ -430,10 +474,46 @@ export class AppCore extends EventEmitter implements MslHost {
     this.logger.append(s.cfg.name || s.cfg.host, buffer, out, new Date(line.time));
   }
 
-  /** ¿Ha hablado este nick en el canal hace poco? */
-  private talker(s: Session, channel: string, nick: string): boolean {
+  /**
+   * Apunta la línea entre las escritas en su ventana y dice si sobra: solo sobra la que viene del historial y
+   * ya estaba. Se reconoce por su identificador (msgid) y, cuando ella o la escrita no lo tienen, por ser del
+   * mismo tipo, apodo y texto con un par de segundos de margen en la hora. Dos líneas iguales de un mismo lote
+   * son dos cosas distintas (alguien que repite «jaja»), y cada línea escrita explica una sola repetición por
+   * lote, para no tragarse una igual que llegó mientras no estabas. Lo que pasa ahora nunca sobra.
+   */
+  private repeated(b: Buffer, line: Line, batch: number): boolean {
+    const msgid = line.msgid ?? '';
+    const nick = line.nick ?? '';
+    if (line.history) {
+      if (msgid && b.msgids.has(msgid)) return true;
+      let same: Shown | undefined;
+      for (const o of b.shown) {
+        if (o.batch === batch || o.matched === batch || (msgid && o.msgid) || o.kind !== line.kind || o.nick !== nick || o.text !== line.text) continue;
+        const apart = Math.abs(o.time - line.time);
+        if (apart < REPEAT_WINDOW && (!same || apart < Math.abs(same.time - line.time))) same = o;
+      }
+      if (same) {
+        same.matched = batch;
+        return true;
+      }
+    }
+    b.shown.push({ kind: line.kind, nick, text: line.text, time: line.time, msgid, batch, matched: 0 });
+    if (msgid) b.msgids.add(msgid);
+    if (b.shown.length > SHOWN_MAX) for (const old of b.shown.splice(0, b.shown.length - SHOWN_MAX)) if (old.msgid) b.msgids.delete(old.msgid);
+    return false;
+  }
+
+  private forgetShown(b: Buffer | undefined): void {
+    if (!b) return;
+    b.shown = [];
+    b.msgids.clear();
+  }
+
+  /** ¿Ha hablado este nick en el canal hace poco? Para un suceso antiguo: ¿había hablado poco antes de ese momento (`at`)? */
+  private talker(s: Session, channel: string, nick: string, at?: number): boolean {
     const t = s.spoke.get(ircLower(channel))?.get(ircLower(nick));
-    return t !== undefined && Date.now() - t < TALKER_WINDOW;
+    if (t === undefined) return false;
+    return at === undefined ? Date.now() - t < TALKER_WINDOW : at >= t && at - t < TALKER_WINDOW;
   }
 
   private note(sid: string, buffer: string, text: string): void {
@@ -448,7 +528,7 @@ export class AppCore extends EventEmitter implements MslHost {
     const key = ircLower(name);
     let b = s.buffers.get(key);
     if (!b) {
-      b = { name, type };
+      b = { name, type, shown: [], msgids: new Set() };
       s.buffers.set(key, b);
       this.ui({ type: 'buffer:add', sid: s.sid, buffer: name, bufferType: type });
     }
@@ -611,6 +691,11 @@ export class AppCore extends EventEmitter implements MslHost {
     const c = s.client;
     const sid = s.sid;
     const base = (extra: Partial<MslContext> & { text?: string; isMe?: boolean }) => ({ cid: sid, ...extra });
+    // La hora y el identificador que el servidor pone a cada suceso: así, cuando el historial lo vuelva a contar,
+    // se reconoce que es el mismo y no se repite.
+    const stamp = (e: { time: Date; msgid?: string }): Pick<Line, 'time' | 'msgid'> => ({ time: e.time.getTime(), msgid: e.msgid || undefined });
+    const modeText = (nick: string, modes: string, args: string[]): string =>
+      describeModes(nick, modes, args, { isMe: (n) => c.isMe(n), groups: c.chanModeGroups(), prefixModes: parsePrefix(c.isupport.PREFIX).modes });
 
     c.on('error', (err: Error) => this.error(sid, STATUS, `Error de conexión: ${err.message}`));
     c.on('servererror', (text: string) => this.error(sid, STATUS, `El servidor cerró la conexión: ${text}`));
@@ -791,6 +876,19 @@ export class AppCore extends EventEmitter implements MslHost {
       });
       if (m.hostmask && m.hostmask.includes('@') && !m.hostmask.startsWith('undefined')) s.hosts.set(ircLower(m.from), m.hostmask);
       if (!m.self && this.ignored(m.from, m.hostmask)) return;
+      // Lo que «HistServ» cuenta dentro del historial no lo ha dicho nadie: es una nota, no un mensaje (ni
+      // cuenta como sin leer, ni es una mención aunque nombre tu apodo, ni llega a los scripts).
+      if (isHistServ(m)) {
+        const b = s.buffers.get(ircLower(m.historyOf || m.target));
+        // Cada nota lleva, tras un «_», el identificador del suceso que cuenta: si ese suceso ya se vio en
+        // directo no hace falta repetirlo en inglés. Tampoco se cuentan tus entradas, salidas y desconexiones.
+        const msgid = m.tags.msgid ?? '';
+        const told = msgid.includes('_') ? msgid.slice(msgid.indexOf('_') + 1) : '';
+        const who = HISTSERV_COMING.exec(stripFormatting(m.text))?.[1];
+        if (!b || (told && b.msgids.has(told)) || (who && c.isMe(who))) return;
+        this.line(sid, b.name, 'info', m.text, { history: true, time: m.time.getTime(), msgid: m.tags.msgid }, m.historyBatch);
+        return;
+      }
       if (!m.self && !m.history && !isChan && m.kind !== 'notice' && this.flooding(s, m.from, 'msg')) return;
       if (!m.self && (s.tempIgnore.get(ircLower(m.from)) ?? 0) > Date.now()) return;
       const scripted = !m.self && !m.history;
@@ -814,7 +912,7 @@ export class AppCore extends EventEmitter implements MslHost {
       const prefix = isChan ? c.channel(m.target)?.users.get(ircLower(m.from))?.prefix[0] ?? '' : '';
       this.line(sid, buffer, kind, m.text, {
         nick: m.from, prefix, self: m.self, highlight, history: m.history, time: m.time.getTime(), msgid: m.tags.msgid,
-      });
+      }, m.historyBatch);
       this.ui({ type: 'typing', sid, buffer, nick: m.from, state: 'done' });
       if (isChan && !m.self && m.kind !== 'notice') {
         const ch = ircLower(m.target);
@@ -838,7 +936,7 @@ export class AppCore extends EventEmitter implements MslHost {
       if (scripted) this.engine.fire(event, init);
     });
 
-    c.on('join', (e: { nick: string; channel: string; hostmask: string; self: boolean }) => {
+    c.on('join', (e: { nick: string; channel: string; hostmask: string; self: boolean; time: Date; msgid: string }) => {
       const init = base({ nick: e.nick, chan: e.channel, target: e.channel, address: e.hostmask, isMe: e.self });
       const b = this.ensureBuffer(s, e.channel, 'channel');
       if (e.hostmask && !e.hostmask.startsWith('undefined')) s.hosts.set(ircLower(e.nick), e.hostmask);
@@ -848,51 +946,51 @@ export class AppCore extends EventEmitter implements MslHost {
         c.requestHistory(e.channel);
       }
       if (!this.engine.fire('JOIN', init, true).haltdef) {
-        if (e.self) this.line(sid, b.name, 'join', `Has entrado en ${e.channel}`, { nick: e.nick });
-        else this.line(sid, b.name, 'join', `${e.nick} ha entrado en ${e.channel}`, {
-          nick: e.nick, noise: true, talker: this.talker(s, e.channel, e.nick), detail: e.hostmask,
+        if (e.self) this.line(sid, b.name, 'join', `Has entrado en ${e.channel}`, { ...stamp(e), nick: e.nick });
+        else this.line(sid, b.name, 'join', joinText(e.nick, e.channel), {
+          ...stamp(e), nick: e.nick, noise: true, talker: this.talker(s, e.channel, e.nick), detail: e.hostmask,
         });
       }
       this.emitNicks(s, e.channel);
       this.engine.fire('JOIN', init);
     });
 
-    c.on('part', (e: { nick: string; channel: string; reason: string; hostmask: string; self: boolean }) => {
+    c.on('part', (e: { nick: string; channel: string; reason: string; hostmask: string; self: boolean; time: Date; msgid: string }) => {
       const init = base({ nick: e.nick, chan: e.channel, target: e.channel, address: e.hostmask, text: e.reason, isMe: e.self });
       if (e.self) {
         this.removeBuffer(s, e.channel);
         s.spoke.delete(ircLower(e.channel));
       } else if (!this.engine.fire('PART', init, true).haltdef) {
-        this.line(sid, e.channel, 'part', `${e.nick} ha salido de ${e.channel}${e.reason ? ` (${e.reason})` : ''}`, {
-          nick: e.nick, noise: true, talker: this.talker(s, e.channel, e.nick), detail: e.hostmask,
+        this.line(sid, e.channel, 'part', partText(e.nick, e.channel, e.reason), {
+          ...stamp(e), nick: e.nick, noise: true, talker: this.talker(s, e.channel, e.nick), detail: e.hostmask,
         });
         this.emitNicks(s, e.channel);
       }
       this.engine.fire('PART', init);
     });
 
-    c.on('kick', (e: { nick: string; channel: string; victim: string; reason: string; self: boolean }) => {
+    c.on('kick', (e: { nick: string; channel: string; victim: string; reason: string; self: boolean; time: Date; msgid: string }) => {
       const init = base({ nick: e.nick, chan: e.channel, target: e.channel, knick: e.victim, text: e.reason, isMe: e.self });
-      this.line(sid, e.channel, 'kick', `${e.victim} ha sido expulsado de ${e.channel} por ${e.nick}${e.reason ? ` (${e.reason})` : ''}`, { nick: e.nick, highlight: e.self });
+      this.line(sid, e.channel, 'kick', kickText(e.victim, e.channel, e.nick, e.reason), { ...stamp(e), nick: e.nick, highlight: e.self });
       this.emitNicks(s, e.channel);
       this.engine.fire('KICK', init);
     });
 
-    c.on('quit', (e: { nick: string; reason: string; channels: string[]; hostmask: string }) => {
+    c.on('quit', (e: { nick: string; reason: string; channels: string[]; hostmask: string; time: Date; msgid: string }) => {
       const init = base({ nick: e.nick, address: e.hostmask, text: e.reason });
       const hide = this.engine.fire('QUIT', init, true).haltdef;
       for (const ch of e.channels) {
-        if (!hide) this.line(sid, ch, 'quit', `${e.nick} ha abandonado el IRC${e.reason ? ` (${e.reason})` : ''}`, {
-          nick: e.nick, noise: true, talker: this.talker(s, ch, e.nick), detail: e.hostmask,
+        if (!hide) this.line(sid, ch, 'quit', quitText(e.nick, e.reason), {
+          ...stamp(e), nick: e.nick, noise: true, talker: this.talker(s, ch, e.nick), detail: e.hostmask,
         });
         this.emitNicks(s, ch);
       }
-      if (!hide && s.buffers.has(ircLower(e.nick))) this.line(sid, e.nick, 'quit', `${e.nick} ha abandonado el IRC`);
+      if (!hide && s.buffers.has(ircLower(e.nick))) this.line(sid, e.nick, 'quit', quitText(e.nick, ''));
       this.engine.fire('QUIT', init);
     });
 
-    c.on('nick', (e: { oldNick: string; newNick: string; channels: string[]; self: boolean }) => {
-      const text = e.self ? `Ahora eres ${e.newNick}` : `${e.oldNick} ahora es ${e.newNick}`;
+    c.on('nick', (e: { oldNick: string; newNick: string; channels: string[]; self: boolean; time: Date; msgid: string }) => {
+      const text = nickText(e.oldNick, e.newNick, e.self);
       for (const ch of e.channels) {
         const map = s.spoke.get(ircLower(ch));
         const t = map?.get(ircLower(e.oldNick));
@@ -900,7 +998,7 @@ export class AppCore extends EventEmitter implements MslHost {
           map.delete(ircLower(e.oldNick));
           map.set(ircLower(e.newNick), t);
         }
-        this.line(sid, ch, 'nick', text, { nick: e.newNick });
+        this.line(sid, ch, 'nick', text, { ...stamp(e), nick: e.newNick });
         this.emitNicks(s, ch);
       }
       if (e.self) {
@@ -915,31 +1013,67 @@ export class AppCore extends EventEmitter implements MslHost {
       this.engine.fire('NICK', base({ nick: e.oldNick, newnick: e.newNick, isMe: e.self }));
     });
 
-    c.on('topic', (e: { channel: string; topic: string; nick: string; initial: boolean }) => {
+    c.on('topic', (e: { channel: string; topic: string; nick: string; initial: boolean; time: Date; msgid?: string }) => {
       if (!s.buffers.has(ircLower(e.channel))) return;
       this.ui({ type: 'topic', sid, buffer: e.channel, topic: e.topic });
       if (e.initial) {
         if (e.topic) this.line(sid, e.channel, 'topic', `Tema: ${e.topic}`);
       } else {
-        this.line(sid, e.channel, 'topic', `${e.nick} ha cambiado el tema a: ${e.topic}`, { nick: e.nick });
+        this.line(sid, e.channel, 'topic', topicText(e.nick, e.topic), { ...stamp(e), nick: e.nick });
         this.engine.fire('TOPIC', base({ nick: e.nick, chan: e.channel, target: e.channel, text: e.topic }));
       }
     });
 
-    c.on('mode', (e: { nick: string; target: string; modes: string; args: string[] }) => {
+    c.on('mode', (e: { nick: string; target: string; modes: string; args: string[]; time: Date; msgid: string }) => {
       const raw = `${e.modes} ${e.args.join(' ')}`.trim();
       const text = c.isChannel(e.target)
-        ? describeModes(e.nick, e.modes, e.args, { isMe: (n) => c.isMe(n), groups: c.chanModeGroups(), prefixModes: parsePrefix(c.isupport.PREFIX).modes })
+        ? modeText(e.nick, e.modes, e.args)
         : c.isMe(e.target)
           ? `Tus modos de usuario: ${raw}${c.isMe(e.nick) ? '' : ` (los cambia ${e.nick})`}`
           : `${e.nick} cambia los modos de ${e.target}: ${raw}`;
       if (c.isChannel(e.target) && s.buffers.has(ircLower(e.target))) {
         this.trackBans(s, e.target, e.nick, e.modes, e.args);
         this.ui({ type: 'chanmodes', sid, channel: e.target, modes: Object.fromEntries(c.channel(e.target)?.modes ?? []) });
-        this.line(sid, e.target, 'mode', text, { nick: e.nick });
+        this.line(sid, e.target, 'mode', text, { ...stamp(e), nick: e.nick });
         this.emitNicks(s, e.target);
         this.engine.fire('MODE', base({ nick: e.nick, chan: e.target, target: e.target, text: `${e.modes} ${e.args.join(' ')}`.trim() }));
       } else this.line(sid, STATUS, 'mode', text);
+    });
+
+    // Lo que el historial cuenta que pasó en un canal (con `draft/event-playback`): las mismas líneas que en
+    // directo, pero como historial y sin tocar nada de ahora. Ni la lista de gente, ni el tema, ni los modos,
+    // ni los scripts, ni los avisos: aquello ya pasó.
+    c.on('past', (e: PastEvent) => {
+      const b = s.buffers.get(ircLower(e.target));
+      if (!b || b.type !== 'channel') return;
+      const then = e.time.getTime();
+      const old: Partial<Line> = { history: true, time: then, msgid: e.msgid || undefined, nick: e.nick };
+      const noise: Partial<Line> = { ...old, noise: true, talker: this.talker(s, b.name, e.nick, then), detail: e.hostmask || undefined };
+      // Tus entradas, salidas y desconexiones de otras veces no se cuentan: cada reconexión dejaría las suyas.
+      if (e.self && (e.type === 'join' || e.type === 'part' || e.type === 'quit')) return;
+      switch (e.type) {
+        case 'join':
+          this.line(sid, b.name, 'join', joinText(e.nick, b.name), noise, e.batch);
+          break;
+        case 'part':
+          this.line(sid, b.name, 'part', partText(e.nick, b.name, e.reason), noise, e.batch);
+          break;
+        case 'quit':
+          this.line(sid, b.name, 'quit', quitText(e.nick, e.reason), noise, e.batch);
+          break;
+        case 'kick':
+          this.line(sid, b.name, 'kick', kickText(e.victim, b.name, e.nick, e.reason), old, e.batch);
+          break;
+        case 'nick':
+          this.line(sid, b.name, 'nick', nickText(e.nick, e.newNick, e.self), { ...old, nick: e.newNick }, e.batch);
+          break;
+        case 'topic':
+          this.line(sid, b.name, 'topic', topicText(e.nick, e.topic), old, e.batch);
+          break;
+        case 'mode':
+          this.line(sid, b.name, 'mode', modeText(e.nick, e.modes, e.args), old, e.batch);
+          break;
+      }
     });
 
     c.on('names', (e: { channel: string }) => this.emitNicks(s, e.channel));
@@ -1508,6 +1642,8 @@ export class AppCore extends EventEmitter implements MslHost {
           return true;
         }
         this.ui({ type: 'buffer:clear', sid: this.active.buffer.startsWith('@') ? LOCAL : sid, buffer: this.active.buffer.startsWith('@') ? this.active.buffer : here });
+        // Una ventana vaciada ya no tiene nada escrito: si luego se pide el historial, vuelve a verse entero.
+        if (!this.active.buffer.startsWith('@')) this.forgetShown(s?.buffers.get(ircLower(here)));
         return true;
       case 'close':
         this.closeBuffer(sid, toks[0] ?? here);

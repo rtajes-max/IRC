@@ -15,7 +15,7 @@ import {
   AskField, askFields, askJoin, chanListError, chanListProgress, chanLists, confirmAsk, dialog, editNetwork, listSid, loadScripts, msSinceDialogClose,
   openAbout, openAway, openChanList, openCommands, openDcc, openFkeys, openIgnore, openNotify, renderNotify, openLogs, openScripts, openSettings, openSteps, rememberChannel, renderChanList, renderDcc,
 } from './dialogs';
-import { COLOR_NAMES, HistoryCursor, formatCode, historyStep, inputIgnores, shouldComplete, withMention } from './logic';
+import { COLOR_NAMES, HistoryCursor, countsAsUnread, formatCode, historyStep, inputIgnores, shouldComplete, withMention } from './logic';
 import { fold } from './menu-model';
 import { BarContext, BarMenu, barMenu } from './menubar';
 import {
@@ -1485,8 +1485,7 @@ function onUi(ev: UiEvent): void {
         if (findQuery && isActive(sid, b.name)) $('find-count').textContent = `${b.lines.filter(matchesFind).length} coincidencias`;
         if (atBottom || ev.line.self) wl.scrollTop = wl.scrollHeight;
       }
-      const counts = ['msg', 'action', 'notice'].includes(ev.line.kind) && !ev.line.self && !ev.line.history;
-      if (counts && (!isActive(sid, b.name) || !document.hasFocus())) {
+      if (countsAsUnread(ev.line) && (!isActive(sid, b.name) || !document.hasFocus())) {
         if (!isActive(sid, b.name)) {
           b.unread++;
           if (ev.line.highlight) {
