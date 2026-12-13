@@ -2,7 +2,15 @@
  * Lógica de la interfaz que no toca el DOM: teclado de la caja de texto, historial, menciones,
  * canales recientes y lista de canales. Va aparte para poder probarla con vitest.
  */
-import type { ChannelListEntry } from '../core/types';
+import type { ChannelListEntry, Line } from '../core/types';
+
+/**
+ * ¿Cuenta esta línea como mensaje sin leer (y puede avisar si te nombra)? Solo lo que otra persona dice ahora:
+ * ni lo tuyo, ni lo que trae el historial, ni los sucesos del canal (entradas, salidas, cambios de tema…).
+ */
+export function countsAsUnread(line: Pick<Line, 'kind' | 'self' | 'history'>): boolean {
+  return (line.kind === 'msg' || line.kind === 'action' || line.kind === 'notice') && !line.self && !line.history;
+}
 
 /** Códigos de formato de mIRC que se insertan con Ctrl+letra en la caja de texto. */
 export const FORMAT_CODES: Readonly<Record<string, string>> = {

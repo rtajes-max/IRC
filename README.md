@@ -9,6 +9,7 @@ y soporte para el IRC moderno. Hecho con Electron y TypeScript. «Onda IRC» es 
 - **Scripts compatibles con mIRC** (`.mrc`): alias, eventos `on`, `raw`, `ctcp`, variables, `if/elseif/else`, `while`,
   temporizadores, tablas hash, tokens y los identificadores más habituales. Editor integrado en «Scripts».
 - **IRCv3**: TLS, autenticación SASL, hora del servidor, historial (`chathistory`), aviso de «está escribiendo» y reacciones.
+  El historial cuenta también lo que pasó en el canal mientras no estabas (entradas, salidas, expulsiones, cambios de tema, de modos y de apodo) si el servidor ofrece `draft/event-playback`, sin tocar la lista de gente ni el tema de ahora, y al reconectar no repite lo que ya tenías delante, sea cual sea el servidor.
 - **DCC**: envío y recepción de archivos (también en modo pasivo, con `/dcc send -p`, para quien no puede recibir conexiones), reanudación de descargas interrumpidas y chat directo. Las ofertas entrantes nunca se aceptan solas.
 - **Contraseñas** de las redes guardadas cifradas con el almacén de claves del sistema, cuando está disponible.
 - **Uso diario**: reconexión automática volviendo a los canales abiertos, detección de conexiones caídas, lista de ignorados (`/ignore`),
