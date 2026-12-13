@@ -1012,7 +1012,9 @@ class ChatEngine(
 
     private fun askHistory(client: IrcClient, b: Buf) {
         val last = b.lines.lastOrNull { it.kind.isMessage }?.time
-        client.send(if (last == null) "CHATHISTORY LATEST ${b.title} * $HISTORY_FIRST" else "CHATHISTORY LATEST ${b.title} timestamp=${Text.iso(last + 1)} $HISTORY_CATCHUP")
+        val line = if (last == null) "CHATHISTORY LATEST ${b.title} * $HISTORY_FIRST" else "CHATHISTORY LATEST ${b.title} timestamp=${Text.iso(last + 1)} $HISTORY_CATCHUP"
+        // Lo primero, ponerse al día en el chat que se está mirando.
+        if (activeId == b.id) client.sendNow(line) else client.send(line)
     }
 
     private fun joinChannel(net: Net, channel: String, key: String, open: Boolean) {
@@ -1354,8 +1356,8 @@ class ChatEngine(
             b.users[Irc.lower(nick)] = User(nick, host = userhost)
             b.usersDirty = true
             if (net.config.autojoin.none { Irc.lower(it.substringBefore(' ')) == Irc.lower(name) }) setAutojoin(net, name, name)
-            client.send("MODE $name")
             if (hasHistory(client)) askHistory(client, b)
+            client.sendLater("MODE $name")
             add(b, LineKind.JOIN, joinText(true, nick, name), nick = nick, self = true, time = time, msgid = msg.msgid, noise = true)
             chatsDirty = true
             return

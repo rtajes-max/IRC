@@ -5,14 +5,15 @@ import es.rogertp.onda.core.net.Transport
 import es.rogertp.onda.core.net.TransportFactory
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -89,6 +90,12 @@ class IrcClient(
     private var writerJob: Job? = null
     private val urgent = Channel<String>(Channel.UNLIMITED)
     private val queue = Channel<String>(Channel.UNLIMITED)
+    private val background = Channel<String>(Channel.UNLIMITED)
+
+    /** A qué ritmo se puede escribir a este servidor sin que lo tome por una inundación. */
+    @Volatile
+    var pace: Pace = Pace.NORMAL
+        private set
 
     private val available = HashMap<String, String>()
     private var capRequested = false
@@ -137,6 +144,11 @@ class IrcClient(
     /** Envía una línea respetando el límite de velocidad del servidor. */
     fun send(line: String) {
         if (!closed) queue.trySend(Irc.oneLine(line))
+    }
+
+    /** Envía una línea cuando no haya nada más importante esperando (consultas que la app hace por su cuenta). */
+    fun sendLater(line: String) {
+        if (!closed) background.trySend(Irc.oneLine(line))
     }
 
     /** Envía una línea cuanto antes (registro, respuestas a PING). */
@@ -193,27 +205,55 @@ class IrcClient(
         sendNow(Irc.format("USER", listOf(username.ifEmpty { "onda" }, "0", "*", realname.ifEmpty { nick })))
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun writeLoop(t: Transport) {
-        var budget = BURST * COST
+        // Se lleva la misma cuenta que los servidores: cada línea deja una «deuda» de tiempo que se va pagando
+        // sola, y no se escribe si con ella la deuda pasaría del tope. Así el servidor nunca tiene texto nuestro
+        // sin atender, que es por lo que expulsa («Excess Flood»).
+        var debt = 0L
         var last = mono()
+        var freeHistory = 0
+
+        fun write(line: String) {
+            t.output.write((line + "\r\n").toByteArray(Charsets.UTF_8))
+            t.output.flush()
+        }
         try {
             while (true) {
-                val now = mono()
-                budget = minOf(BURST * COST, budget + (now - last))
-                last = now
-                val line: String = if (budget >= COST) {
-                    select {
-                        urgent.onReceive { it }
-                        queue.onReceive {
-                            budget -= COST
-                            it
-                        }
+                // Por orden: lo urgente, lo que pide la persona y, si no hay nada más, lo que la app hace por su cuenta.
+                var metered = true
+                val line: String = select {
+                    urgent.onReceive {
+                        metered = false
+                        it
                     }
-                } else {
-                    withTimeoutOrNull(COST - budget) { urgent.receive() } ?: continue
+                    queue.onReceive { it }
+                    background.onReceive { it }
                 }
-                t.output.write((line + "\r\n").toByteArray(Charsets.UTF_8))
-                t.output.flush()
+                val p = pace
+                if (metered && freeHistory < p.freeHistory && line.startsWith("CHATHISTORY ")) {
+                    freeHistory++
+                    metered = false
+                }
+                if (metered) {
+                    val cost = p.cost(line)
+                    while (true) {
+                        val now = mono()
+                        debt = maxOf(0L, debt - (now - last))
+                        last = now
+                        // (Una línea que por sí sola pasa del tope sale en cuanto no queda nada pendiente.)
+                        val wait = minOf(debt, debt + cost - p.limit)
+                        if (wait <= 0) break
+                        // Mientras se espera, lo urgente (contestar a un PING) sigue saliendo. Con «select»,
+                        // o se recoge la línea o vence la espera: nunca se pierde una por coincidir las dos cosas.
+                        select<String?> {
+                            urgent.onReceive { it }
+                            onTimeout(wait) { null }
+                        }?.let { write(it) }
+                    }
+                    debt += cost
+                }
+                write(line)
             }
         } catch (_: ClosedReceiveChannelException) {
         } catch (e: IOException) {
@@ -275,6 +315,7 @@ class IrcClient(
         closed = true
         urgent.close()
         queue.close()
+        background.close()
         val t = transport
         transport = null
         if (t != null) scope.launch(io) { runCatching { t.close() } }
@@ -324,6 +365,7 @@ class IrcClient(
                     markReady()
                 }
             }
+            "004" -> pace = Pace.of(msg.param(2))
             "005" -> {
                 for (i in 1 until msg.params.size - 1) {
                     val token = msg.params[i]
@@ -458,9 +500,6 @@ class IrcClient(
         const val IDLE_PING = 120_000L
         const val PING_GRACE = 45_000L
 
-        /** Límite de velocidad: ráfaga de [BURST] líneas y después una cada [COST] ms. */
-        const val BURST = 4
-        const val COST = 600L
         const val MAX_LINE = 16 * 1024
 
         /** Explica un fallo de conexión en castellano llano. */

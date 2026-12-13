@@ -104,7 +104,7 @@ class ErgoTest {
         rogelio.setActive(id(channel))
         rogelio.send(id(channel), "muy bien, aquí probando")
         rogelio.send(id(channel), "/me saluda con la mano")
-        val after = rogelio.buffer(id(channel)).await { st -> st!!.lines.count { it.self && it.msgid.isNotEmpty() } == 2 }!!
+        val after = rogelio.buffer(id(channel)).await { st -> st!!.lines.count { it.self && it.kind.isMessage && it.msgid.isNotEmpty() } == 2 }!!
         assertEquals(1, after.lines.count { it.text == "muy bien, aquí probando" })
         assertEquals(LineKind.ACTION, after.lines.last { it.self }.kind)
         ana.buffer(id(channel)).await { st -> st!!.lines.any { it.kind == LineKind.ACTION && it.text == "saluda con la mano" && it.nick == me } }

@@ -38,6 +38,10 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
     @Volatile
     var intercept: (Session, String) -> Boolean = { _, _ -> false }
 
+    /** Con qué programa dice el servidor que funciona (de eso depende el ritmo al que le escribe la app). */
+    @Volatile
+    var version = "ergo-pruebas"
+
     /** El servidor deja de contestar a los PING (para probar la detección de conexión muerta). */
     @Volatile
     var deaf = false
@@ -87,6 +91,7 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
             if (welcomed || nick == "*" || !user || negotiating) return
             welcomed = true
             num("001", ":Bienvenido a la red de pruebas $nick")
+            num("004", "irc.prueba $version iow biklmnopstv")
             num("005", "PREFIX=(qaohv)~&@%+ CHANTYPES=# CHANMODES=beI,k,l,imnpst NETWORK=Pruebas MODES=4 :are supported by this server")
             num("422", ":No hay mensaje del día")
         }
