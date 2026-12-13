@@ -1,0 +1,228 @@
+package es.rogertp.onda.core.engine
+
+import es.rogertp.onda.core.model.BufferId
+import es.rogertp.onda.core.model.BufferKind
+import es.rogertp.onda.core.model.BufferState
+import es.rogertp.onda.core.model.ConnState
+import es.rogertp.onda.core.model.LineKind
+import es.rogertp.onda.core.model.NetworkConfig
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * El motor contra un servidor Ergo de verdad (el programa que usa RogerNet). No se ejecuta en la comprobación
+ * automática: solo si la variable ONDA_ERGO apunta a uno, p. ej. ONDA_ERGO=127.0.0.1:6667 (y, para probar el
+ * cifrado, ONDA_ERGO_TLS=127.0.0.1:6697 con certificado propio).
+ */
+class ErgoTest {
+    private val plain = System.getenv("ONDA_ERGO")
+    private val secure = System.getenv("ONDA_ERGO_TLS")
+    private val engines = ArrayList<ChatEngine>()
+    private val errors = CopyOnWriteArrayList<Throwable>()
+    private val tag = (System.currentTimeMillis() % 100000).toString()
+    private val channel = "#prueba$tag"
+
+    private fun net(id: String = "ergo", nick: String = "", tls: Boolean = false, invalid: Boolean = false, account: String = "", password: String = ""): NetworkConfig {
+        val (host, port) = (if (tls) secure!! else plain!!).split(':')
+        return NetworkConfig(id = id, name = "Ergo", host = host, port = port.toInt(), tls = tls, nick = nick, allowInvalidCert = invalid, saslAccount = account, saslPassword = password)
+    }
+
+    private fun engine(storage: Storage = MemoryStorage()): ChatEngine = ChatEngine(storage, retryDelays = longArrayOf(300, 600)).also {
+        it.onError = { e -> errors.add(e) }
+        engines.add(it)
+    }
+
+    private suspend fun user(nick: String, network: NetworkConfig = net(), storage: Storage = MemoryStorage()): ChatEngine {
+        val e = engine(storage)
+        e.start()
+        e.loaded.await { it }
+        e.completeOnboarding(nick, network)
+        e.networks.await(10_000) { it.firstOrNull()?.state == ConnState.CONNECTED }
+        return e
+    }
+
+    @After
+    fun close() {
+        for (e in engines) e.shutdown()
+        Thread.sleep(300)
+        assertTrue("Fallos internos: $errors", errors.isEmpty())
+    }
+
+    private suspend fun <T> StateFlow<T>.await(timeoutMs: Long = 6000, test: (T) -> Boolean): T = try {
+        withTimeout(timeoutMs) { first(test) }
+    } catch (e: Exception) {
+        throw AssertionError("No se ha cumplido a tiempo. Último valor: ${value.toString().take(3000)}", e)
+    }
+
+    private fun texts(state: BufferState?): List<String> = state?.lines?.map { it.text } ?: emptyList()
+
+    private fun id(name: String) = BufferId.of("ergo", name)
+
+    @Test
+    fun `dos personas en un canal de un servidor real`() = runBlocking {
+        assumeTrue(plain != null)
+        val rogelio = user("rogelio$tag")
+        val ana = user("ana$tag")
+        val me = "rogelio$tag"
+        val her = "ana$tag"
+        val events = CopyOnWriteArrayList<EngineEvent>()
+        val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { rogelio.events.collect { events.add(it) } }
+
+        // Entrar: el primero es operador; el segundo ve a los dos.
+        rogelio.join("ergo", channel)
+        val mine = rogelio.buffer(id(channel)).await { it != null && it.joined && it.isOp }!!
+        assertEquals(listOf(me), mine.users.map { it.nick })
+        ana.join("ergo", channel)
+        val hers = ana.buffer(id(channel)).await { it != null && it.users.size == 2 }!!
+        assertEquals(listOf(me, her), hers.users.map { it.nick })
+        assertTrue(hers.users.first().prefix.isNotEmpty())
+        assertFalse(hers.isOp)
+        rogelio.buffer(id(channel)).await { it!!.users.size == 2 }
+
+        // Mensaje con mención: no leído y aviso en el otro lado; hora y matrícula del servidor.
+        ana.send(id(channel), "hola $me, ¿qué tal?")
+        val got = rogelio.buffer(id(channel)).await { texts(it).contains("hola $me, ¿qué tal?") }!!.lines.last { it.kind == LineKind.MSG }
+        assertEquals(her, got.nick)
+        assertTrue(got.highlight)
+        assertTrue(got.msgid.isNotEmpty())
+        val chat = rogelio.chats.await { it.single().unread == 1 }.single()
+        assertEquals(1, chat.mentions)
+        withTimeout(3000) { while (events.none { it is EngineEvent.Notify }) delay(10) }
+
+        // Lo propio sale una sola vez, y el eco del servidor le pone la matrícula.
+        rogelio.setActive(id(channel))
+        rogelio.send(id(channel), "muy bien, aquí probando")
+        rogelio.send(id(channel), "/me saluda con la mano")
+        val after = rogelio.buffer(id(channel)).await { st -> st!!.lines.count { it.self && it.msgid.isNotEmpty() } == 2 }!!
+        assertEquals(1, after.lines.count { it.text == "muy bien, aquí probando" })
+        assertEquals(LineKind.ACTION, after.lines.last { it.self }.kind)
+        ana.buffer(id(channel)).await { st -> st!!.lines.any { it.kind == LineKind.ACTION && it.text == "saluda con la mano" && it.nick == me } }
+
+        // Tema, voz y expulsión.
+        rogelio.send(id(channel), "/topic Canal de pruebas de Onda")
+        ana.buffer(id(channel)).await { it!!.topic == "Canal de pruebas de Onda" }
+        rogelio.setVoice(id(channel), her, true)
+        ana.buffer(id(channel)).await { it!!.myPrefix == "+" }
+        rogelio.buffer(id(channel)).await { st -> st!!.users.first { it.nick == her }.prefix == "+" }
+        rogelio.kick(id(channel), her, "es una prueba")
+        val kicked = ana.buffer(id(channel)).await { !it!!.joined }!!
+        assertTrue(kicked.lines.last().text, kicked.lines.last().kind == LineKind.KICK && kicked.lines.last().text.contains("es una prueba"))
+        rogelio.buffer(id(channel)).await { it!!.users.size == 1 }
+        ana.rejoin(id(channel))
+        ana.buffer(id(channel)).await { it!!.joined && it.users.size == 2 }
+
+        // Privados en los dos sentidos.
+        ana.openQuery("ergo", me)
+        ana.send(id(me), "te escribo por privado")
+        rogelio.chats.await { list -> list.any { it.kind == BufferKind.QUERY && it.title == her && it.unread == 1 } }
+        rogelio.send(id(her), "recibido")
+        ana.buffer(id(me)).await { texts(it) == listOf("te escribo por privado", "recibido") }
+        val pm = rogelio.buffer(id(her)).await { st -> st!!.lines.count { it.self && it.msgid.isNotEmpty() } == 1 }!!
+        assertEquals(listOf("te escribo por privado", "recibido"), texts(pm))
+
+        // Ficha de una persona y lista de canales.
+        rogelio.requestWhois("ergo", her)
+        val whois = rogelio.whois.await { it != null && !it.loading }!!
+        assertTrue(whois.toString(), whois.found && whois.nick == her && whois.channels.any { it.endsWith(channel) })
+        rogelio.requestList("ergo")
+        val list = rogelio.channelLists.await(10_000) { it["ergo"]?.at != 0L && it["ergo"]?.loading == false }["ergo"]!!
+        val entry = list.channels.first { it.name == channel }
+        assertEquals(2, entry.users)
+        assertEquals("Canal de pruebas de Onda", entry.topic)
+
+        // Ausente y de vuelta.
+        rogelio.setAway(true)
+        rogelio.networks.await { it.single().away }
+        rogelio.setAway(false)
+        rogelio.networks.await { !it.single().away }
+
+        // Cambio de apodo: se ve en el canal y el privado cambia de nombre.
+        ana.send(id(channel), "/nick lucia$tag")
+        rogelio.buffer(id(channel)).await { st -> st!!.users.any { it.nick == "lucia$tag" } }
+        rogelio.chats.await { list -> list.any { it.kind == BufferKind.QUERY && it.title == "lucia$tag" } }
+        assertTrue(events.any { it is EngineEvent.Renamed })
+
+        // Desconexión: lo que se dice mientras tanto llega al volver, sin repetir lo que ya estaba.
+        rogelio.clearActive(id(channel))
+        val before = rogelio.buffer(id(channel)).value!!.lines.count { it.kind.isMessage }
+        rogelio.disconnect("ergo")
+        rogelio.networks.await { it.single().state == ConnState.DISCONNECTED }
+        delay(300)
+        ana.send(id(channel), "uno mientras no estabas")
+        ana.send(id(channel), "dos mientras no estabas, $me")
+        ana.buffer(id(channel)).await { st -> st!!.lines.count { it.self && it.msgid.isNotEmpty() && it.text.contains("mientras") } == 2 }
+        rogelio.connect("ergo")
+        rogelio.networks.await(10_000) { it.single().state == ConnState.CONNECTED }
+        val back = rogelio.buffer(id(channel)).await(10_000) { st -> st!!.joined && st.lines.count { it.history } >= 2 }!!
+        delay(500)
+        val final = rogelio.buffer(id(channel)).value!!
+        assertEquals(texts(back).toString(), before + 2, final.lines.count { it.kind.isMessage })
+        assertEquals(listOf("uno mientras no estabas", "dos mientras no estabas, $me"), final.lines.filter { it.history && it.kind.isMessage }.map { it.text })
+        // Tus propias desconexiones y entradas no se cuentan como novedades, ni lo ya visto se repite.
+        assertTrue(texts(final).toString(), final.lines.none { it.history && !it.kind.isMessage })
+        assertEquals(texts(final).toString(), 1, final.lines.count { it.kind == LineKind.KICK })
+        assertEquals(texts(final).toString(), 1, final.lines.count { it.kind == LineKind.TOPIC })
+        val summary = rogelio.chats.value.first { it.id == id(channel) }
+        assertEquals(2, summary.unread)
+        assertEquals(1, summary.mentions)
+        collector.cancel()
+    }
+
+    @Test
+    fun `conexion cifrada y certificado no valido`() = runBlocking {
+        assumeTrue(secure != null)
+        // Con certificado propio y sin permiso: no conecta y lo explica.
+        val strict = engine()
+        strict.start()
+        strict.loaded.await { it }
+        strict.completeOnboarding("estricto$tag", net(tls = true))
+        val failed = strict.networks.await(10_000) { it.firstOrNull()?.error?.isNotEmpty() == true }.single()
+        assertEquals("El certificado de seguridad del servidor no es válido.", failed.error)
+        strict.disconnect("ergo")
+
+        // Con el permiso expreso del usuario para esa red, conecta cifrado.
+        val relaxed = user("confiado$tag", net(tls = true, invalid = true))
+        assertEquals(ConnState.CONNECTED, relaxed.networks.value.single().state)
+    }
+
+    @Test
+    fun `cuenta registrada con contrasena`() = runBlocking {
+        assumeTrue(plain != null)
+        val nick = "socio$tag"
+        val first = user(nick)
+        first.openQuery("ergo", "NickServ")
+        first.send(id("NickServ"), "REGISTER clave-$tag-segura")
+        first.buffer(id("NickServ")).await(10_000) { st -> st != null && st.lines.any { !it.self && it.text.contains("logged in", ignoreCase = true) } }
+        first.disconnect("ergo")
+        first.networks.await { it.single().state == ConnState.DISCONNECTED }
+
+        // Otra sesión entra con la cuenta: el servidor la reconoce.
+        val second = user(nick, net(account = nick, password = "clave-$tag-segura"))
+        second.requestWhois("ergo", nick)
+        val whois = second.whois.await { it != null && !it.loading }!!
+        assertEquals(whois.toString(), nick, whois.account)
+
+        // Con la contraseña mal: entra igualmente (sin cuenta) y avisa.
+        val events = CopyOnWriteArrayList<EngineEvent>()
+        val third = engine()
+        val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { third.events.collect { events.add(it) } }
+        third.start()
+        third.loaded.await { it }
+        third.completeOnboarding("otro$tag", net(account = nick, password = "mal"))
+        third.networks.await(15_000) { it.firstOrNull()?.state == ConnState.CONNECTED }
+        withTimeout(3000) { while (events.none { it is EngineEvent.Message }) delay(10) }
+        assertTrue(events.filterIsInstance<EngineEvent.Message>().first().text.contains("No se ha podido iniciar sesión"))
+        collector.cancel()
+    }
+}

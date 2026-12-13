@@ -446,6 +446,8 @@ class IrcClient(
         val WANTED_CAPS = listOf(
             "server-time", "message-tags", "multi-prefix", "away-notify", "account-notify", "extended-join", "chghost", "batch",
             "echo-message", "cap-notify", "userhost-in-names", "account-tag", "setname", "invite-notify", "draft/chathistory", "chathistory",
+            // Sin esto, Ergo cuenta las entradas y salidas antiguas como mensajes en inglés de un tal «HistServ».
+            "draft/event-playback",
         )
         const val CONNECT_TIMEOUT = 15_000
         const val REGISTER_TIMEOUT = 45_000L

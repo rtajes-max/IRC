@@ -324,6 +324,48 @@ class ChatEngineTest {
     }
 
     @Test
+    fun `lo que paso mientras no estabas se cuenta sin cambiar nada de ahora`() = test {
+        val base = System.currentTimeMillis() - 3_600_000
+        ircd.history["#general"] = listOf(Triple("ana", "hola a todos", base + 1000), Triple("marta", "ya me voy", base + 4000))
+        ircd.pastEvents["#general"] = listOf(
+            base to ":rogelio!u@host QUIT :Connection closed",
+            base + 500 to ":marta!m@casa JOIN #general",
+            base + 2000 to ":ana!u@host TOPIC #general :Tema de ayer",
+            base + 3000 to ":ana!u@host MODE #general +o marta",
+            base + 3500 to ":marta!m@casa NICK martita",
+            base + 5000 to ":martita!m@casa PART #general :Hasta luego",
+            base + 6000 to ":ana!u@host KICK #general luis :por pesado",
+            base + 7000 to ":pepe!u@host QUIT :Quit: a dormir",
+            base + 8000 to ":rogelio!u@host JOIN #general",
+            base + 9000 to ":ana!u@host INVITE rogelio #otro",
+        )
+        val e = connected()
+        val events = ArrayList<EngineEvent>()
+        val job = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { e.events.collect { events.add(it) } }
+        val state = e.buffer(GENERAL).await { st -> st!!.lines.count { it.history } == 9 }!!
+        assertEquals(
+            listOf(
+                "marta ha entrado", "hola a todos", "ana ha cambiado el tema: Tema de ayer", "ana da op a marta (+o)",
+                "marta ahora es martita", "ya me voy", "martita ha salido (Hasta luego)", "ana ha expulsado a luis (por pesado)", "pepe se ha desconectado (a dormir)",
+            ),
+            state.lines.filter { it.history }.map { it.text },
+        )
+        // Entradas y salidas antiguas son «ruido» como las de ahora; tus propias idas y venidas no salen.
+        assertEquals(listOf(LineKind.JOIN, LineKind.NICK, LineKind.PART, LineKind.QUIT), state.lines.filter { it.history && it.noise }.map { it.kind })
+        assertTrue(state.lines.none { it.history && it.self })
+        // Nada de eso cambia lo de ahora: ni el tema, ni quién está, ni quién manda; ni cuenta como pendiente.
+        assertEquals("Tema de #general", state.topic)
+        assertEquals(listOf("Roger", "ana", "pepe", "luis", "rogelio"), state.users.map { it.nick })
+        assertEquals("@", state.users.first { it.nick == "ana" }.prefix)
+        assertTrue(state.joined)
+        kotlinx.coroutines.delay(200)
+        assertEquals(0, e.chats.value.single().unread)
+        assertEquals("ana ha expulsado a luis (por pesado)", e.chats.value.single().lastText)
+        assertTrue(events.toString(), events.none { it is EngineEvent.Message || it is EngineEvent.Notify })
+        job.cancel()
+    }
+
+    @Test
     fun `al volver a abrir la app siguen los chats, las lineas y lo no leido`() = test {
         val first = connected()
         val s = ircd.session()

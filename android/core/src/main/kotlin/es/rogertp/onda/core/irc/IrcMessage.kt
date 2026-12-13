@@ -15,6 +15,9 @@ data class IrcMessage(
     fun param(i: Int): String = params.getOrElse(i) { "" }
 
     val last: String get() = params.lastOrNull() ?: ""
+
+    /** La matrícula que el servidor le pone al mensaje (vacía si no la trae). */
+    val msgid: String get() = tags["msgid"] ?: ""
 }
 
 object Irc {

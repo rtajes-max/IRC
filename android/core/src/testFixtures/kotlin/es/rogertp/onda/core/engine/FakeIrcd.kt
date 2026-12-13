@@ -14,7 +14,7 @@ import kotlin.concurrent.thread
  * Un servidor IRC de mentira para las pruebas: escucha en un puerto local y contesta lo imprescindible
  * (registro, capacidades, cuenta, canales, eco de mensajes, historial, lista de canales, WHOIS).
  */
-class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix batch echo-message draft/chathistory sasl=PLAIN") : Closeable {
+class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix batch echo-message draft/chathistory draft/event-playback sasl=PLAIN") : Closeable {
     private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
     val port: Int get() = server.localPort
     val sessions = CopyOnWriteArrayList<Session>()
@@ -27,6 +27,9 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
 
     /** Lo que el servidor devuelve como historial de cada canal o persona: pares (quién, texto, hora). */
     val history = HashMap<String, List<Triple<String, String, Long>>>()
+
+    /** Sucesos antiguos (entradas, salidas, tema…) que van dentro del historial: hora y la línea tal cual, sin etiquetas. */
+    val pastEvents = HashMap<String, List<Pair<Long, String>>>()
 
     /** Canales de la lista de canales: nombre, gente, tema. */
     var channels = listOf(Triple("#general", 12, "Canal general"), Triple("#musica", 30, "[+nt] Música"), Triple("#vacio", 1, ""))
@@ -153,9 +156,9 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
                 "CHATHISTORY" -> {
                     val target = rest.split(' ').getOrElse(1) { "" }
                     send(":irc.prueba BATCH +h1 chathistory $target")
-                    for ((who, text, time) in history[target.lowercase()] ?: emptyList()) {
-                        send("@batch=h1;time=${Instant.ofEpochMilli(time)};msgid=h$time :$who!u@host PRIVMSG $target :$text")
-                    }
+                    val texts = (history[target.lowercase()] ?: emptyList()).map { (who, text, time) -> time to "@batch=h1;time=${Instant.ofEpochMilli(time)};msgid=h$time :$who!u@host PRIVMSG $target :$text" }
+                    val events = (pastEvents[target.lowercase()] ?: emptyList()).map { (time, raw) -> time to "@batch=h1;time=${Instant.ofEpochMilli(time)};msgid=e$time $raw" }
+                    for ((_, line) in (texts + events).sortedBy { it.first }) send(line)
                     send(":irc.prueba BATCH -h1")
                 }
                 "WHOIS" -> {

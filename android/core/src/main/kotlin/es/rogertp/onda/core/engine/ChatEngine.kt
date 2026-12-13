@@ -136,6 +136,11 @@ class ChatEngine(
         lateinit var flow: MutableStateFlow<BufferState?>
     }
 
+    /** Un lote de líneas que el servidor manda juntas; el de historial dice además de qué chat es. */
+    private class Batch(val type: String, val target: String) {
+        val history: Boolean get() = type.contains("chathistory")
+    }
+
     private class Net(var config: NetworkConfig) {
         val id: String get() = config.id
         var client: IrcClient? = null
@@ -150,7 +155,7 @@ class ChatEngine(
         val buffers = LinkedHashMap<String, Buf>()
         var prefix = PrefixInfo()
         var groups = ModeGroups()
-        val batches = HashMap<String, String>()
+        val batches = HashMap<String, Batch>()
         val ctcpTimes = ArrayDeque<Long>()
         var list: ArrayList<ChannelListEntry>? = null
         var listJob: Job? = null
@@ -802,7 +807,8 @@ class ChatEngine(
         store: Boolean = true,
     ): ChatLine? {
         if (msgid.isNotEmpty() && !b.msgids.add(msgid)) return null
-        if (history && msgid.isEmpty() && b.lines.any { it.nick == nick && it.text == text && kotlin.math.abs(it.time - time) < 2000 }) return null
+        // Sin matrícula (o si es un suceso, que no todos los servidores la ponen en directo) se reconoce por parecido.
+        if (history && (msgid.isEmpty() || !kind.isMessage) && repeated(b, kind, nick, text, time)) return null
         val line = ChatLine(nextId++, time, kind, text, nick, prefix, self, highlight, history, msgid, noise, talker, detail)
         val last = b.lines.lastOrNull()
         if (history && last != null && time < last.time) {
@@ -842,6 +848,15 @@ class ChatEngine(
         if (store) persist(b, line)
         touch(b)
         return line
+    }
+
+    /** ¿Está ya entre lo último del chat esta misma línea, con dos segundos de margen? */
+    private fun repeated(b: Buf, kind: LineKind, nick: String, text: String, time: Long): Boolean {
+        for (i in b.lines.size - 1 downTo maxOf(0, b.lines.size - REPEAT_SCAN)) {
+            val l = b.lines[i]
+            if (kotlin.math.abs(l.time - time) < 2000 && l.kind == kind && l.nick == nick && l.text == text) return true
+        }
+        return false
     }
 
     private fun info(b: Buf, text: String) = add(b, LineKind.INFO, text)
@@ -1094,8 +1109,13 @@ class ChatEngine(
 
     private fun incoming(net: Net, client: IrcClient, msg: IrcMessage) {
         val time = Text.serverTime(msg.tags["time"]) ?: clock()
+        val past = msg.tags["batch"]?.let { net.batches[it] }?.takeIf { it.history }
+        if (past != null && msg.command != "PRIVMSG" && msg.command != "NOTICE" && msg.command != "BATCH") {
+            onPast(net, msg, time, past)
+            return
+        }
         when (msg.command) {
-            "PRIVMSG", "NOTICE" -> onText(net, client, msg, time)
+            "PRIVMSG", "NOTICE" -> onText(net, client, msg, time, past)
             "JOIN" -> onJoin(net, client, msg, time)
             "PART" -> onPart(net, msg, time)
             "QUIT" -> onQuit(net, msg, time)
@@ -1104,8 +1124,7 @@ class ChatEngine(
             "MODE" -> onMode(net, client, msg, time)
             "TOPIC" -> chan(net, msg.param(0))?.let { b ->
                 b.topic = msg.param(1)
-                val who = if (me(net, msg.nick)) "Has" else "${msg.nick} ha"
-                add(b, LineKind.TOPIC, if (b.topic.isEmpty()) "$who quitado el tema" else "$who cambiado el tema: ${b.topic}", nick = msg.nick, time = time)
+                add(b, LineKind.TOPIC, topicText(me(net, msg.nick), msg.nick, b.topic), nick = msg.nick, time = time, msgid = msg.msgid)
             }
             "AWAY" -> {
                 val away = msg.params.isNotEmpty() && msg.last.isNotEmpty()
@@ -1136,7 +1155,7 @@ class ChatEngine(
             }
             "BATCH" -> {
                 val ref = msg.param(0)
-                if (ref.startsWith("+")) net.batches[ref.substring(1)] = msg.param(1) else if (ref.startsWith("-")) net.batches.remove(ref.substring(1))
+                if (ref.startsWith("+")) net.batches[ref.substring(1)] = Batch(msg.param(1), msg.param(2)) else if (ref.startsWith("-")) net.batches.remove(ref.substring(1))
             }
             "ERROR" -> console(net, msg.last, LineKind.ERROR, time)
             "FAIL" -> console(net, msg.last, LineKind.ERROR, time)
@@ -1146,14 +1165,19 @@ class ChatEngine(
         }
     }
 
-    private fun onText(net: Net, client: IrcClient, msg: IrcMessage, time: Long) {
+    private fun onText(net: Net, client: IrcClient, msg: IrcMessage, time: Long, past: Batch?) {
         val notice = msg.command == "NOTICE"
         var target = msg.param(0)
         var text = msg.param(1)
         val from = msg.nick
         val userhost = if (msg.host.isNotEmpty()) "${msg.user}@${msg.host}" else ""
         val self = me(net, from)
-        val history = msg.tags["batch"]?.let { net.batches[it] }?.contains("chathistory") ?: false
+        val history = past != null
+        if (past != null && Irc.lower(from) == "histserv") {
+            // Así cuenta Ergo los sucesos antiguos a quien no se los pide como tales: no es un mensaje de nadie.
+            net.buffers[Irc.lower(past.target)]?.let { add(it, LineKind.INFO, text, time = time, history = true, msgid = msg.msgid) }
+            return
+        }
         val fromServer = msg.host.isEmpty() && (from.isEmpty() || from.contains('.'))
         if (target.length > 1 && target[0] in net.prefix.chars && client.isChannel(target.substring(1))) target = target.substring(1)
         val toChannel = client.isChannel(target)
@@ -1182,6 +1206,8 @@ class ChatEngine(
                 console(net, text, time = time)
                 return
             }
+            // El historial de un privado va a ese privado, se llamara como se llamara entonces cada uno.
+            past != null && past.target.isNotEmpty() && !client.isChannel(past.target) && !me(net, past.target) -> query(net, past.target)
             self -> net.buffers[Irc.lower(target)] ?: if (notice) return else query(net, target)
             notice -> net.buffers[Irc.lower(from)] ?: active(net) ?: run {
                 console(net, "$from: $text", time = time)
@@ -1189,14 +1215,14 @@ class ChatEngine(
             }
             else -> query(net, from)
         }
-        val msgid = msg.tags["msgid"] ?: ""
+        val msgid = msg.msgid
         if (self && !history && matchEcho(b, kind, text, msgid, time)) return
         if (b.kind == BufferKind.QUERY && !self && b.title != from && Irc.lower(b.title) == Irc.lower(from)) b.title = from
         val user = if (toChannel) b.users[Irc.lower(from)] else null
         if (user != null && userhost.isNotEmpty()) user.host = userhost
         val fresh = !history || time > b.lastRead
         val highlight = !self && !notice && (b.kind == BufferKind.QUERY || Text.mentions(text, net.nick))
-        if (toChannel && !history && !notice) b.talkers[Irc.lower(from)] = time
+        if (toChannel && !notice) Irc.lower(from).let { key -> if (time > (b.talkers[key] ?: 0L)) b.talkers[key] = time }
         add(b, kind, text, nick = from, prefix = user?.prefix?.take(1) ?: "", self = self, highlight = highlight, time = time, history = history, msgid = msgid) ?: return
         if (highlight && fresh && activeId != b.id && !muted(b)) {
             val wanted = if (b.kind == BufferKind.QUERY) settings.notifyPrivates else settings.notifyMentions
@@ -1257,6 +1283,63 @@ class ChatEngine(
     @Volatile
     var clientVersion: String = "Onda IRC (Android)"
 
+    private fun joinText(self: Boolean, nick: String, channel: String) = if (self) "Has entrado en $channel" else "$nick ha entrado"
+
+    private fun partText(self: Boolean, nick: String, channel: String, reason: String) =
+        if (self) "Has salido de $channel" else "$nick ha salido" + (if (reason.isNotEmpty()) " ($reason)" else "")
+
+    private fun quitText(nick: String, reason: String): String {
+        val why = reason.removePrefix("Quit: ").removePrefix("Quit:").trim()
+        return "$nick se ha desconectado" + (if (why.isNotEmpty()) " ($why)" else "")
+    }
+
+    private fun kickText(net: Net, channel: String, by: String, target: String, reason: String): String {
+        val tail = reason.takeIf { it.isNotEmpty() && it != target && it != by }?.let { " ($it)" } ?: ""
+        return when {
+            me(net, target) -> "$by te ha expulsado de $channel$tail"
+            me(net, by) -> "Has expulsado a $target$tail"
+            else -> "$by ha expulsado a $target$tail"
+        }
+    }
+
+    private fun nickText(self: Boolean, old: String, new: String) = if (self) "Ahora tu apodo es $new" else "$old ahora es $new"
+
+    private fun topicText(self: Boolean, nick: String, topic: String): String {
+        val who = if (self) "Has" else "$nick ha"
+        return if (topic.isEmpty()) "$who quitado el tema" else "$who cambiado el tema: $topic"
+    }
+
+    /**
+     * Algo que pasó cuando no estabas (alguien entró, cambió el tema…) y que el servidor repite al pedirle el
+     * historial. Se cuenta en el chat con las mismas palabras que en directo, pero no cambia nada de lo de ahora:
+     * ni quién está, ni el tema, ni los modos.
+     */
+    private fun onPast(net: Net, msg: IrcMessage, time: Long, batch: Batch) {
+        val b = net.buffers[Irc.lower(batch.target)]?.takeIf { it.kind == BufferKind.CHANNEL } ?: return
+        val nick = msg.nick
+        val self = me(net, nick)
+        val userhost = if (msg.host.isNotEmpty()) "${msg.user}@${msg.host}" else ""
+        val id = msg.msgid
+        // Tus propias idas y venidas no aportan nada: lo que te perdiste ya está en el chat.
+        if (self && (msg.command == "JOIN" || msg.command == "PART" || msg.command == "QUIT")) return
+        when (msg.command) {
+            "JOIN" -> add(b, LineKind.JOIN, joinText(false, nick, b.title), nick = nick, time = time, history = true, msgid = id, noise = true, talker = talker(b, nick, time), detail = userhost)
+            "PART" -> add(b, LineKind.PART, partText(false, nick, b.title, msg.param(1)), nick = nick, time = time, history = true, msgid = id, noise = true, talker = talker(b, nick, time), detail = userhost)
+            "QUIT" -> add(b, LineKind.QUIT, quitText(nick, msg.param(0)), nick = nick, time = time, history = true, msgid = id, noise = true, talker = talker(b, nick, time), detail = userhost)
+            "KICK" -> add(b, LineKind.KICK, kickText(net, b.title, nick, msg.param(1), msg.param(2)), nick = nick, time = time, history = true, msgid = id)
+            "NICK" -> {
+                val new = msg.param(0)
+                val mine = me(net, new)
+                if (new.isNotEmpty()) add(b, LineKind.NICK, nickText(mine, nick, new), nick = new, self = mine, time = time, history = true, msgid = id, noise = !mine, talker = talker(b, nick, time))
+            }
+            "TOPIC" -> add(b, LineKind.TOPIC, topicText(self, nick, msg.param(1)), nick = nick, time = time, history = true, msgid = id)
+            "MODE" -> {
+                val setter = nick.ifEmpty { msg.prefix }
+                add(b, LineKind.MODE, Modes.describe(setter, msg.param(1), msg.params.drop(2), { me(net, it) }, net.groups, net.prefix.modes), nick = setter, time = time, history = true, msgid = id)
+            }
+        }
+    }
+
     private fun onJoin(net: Net, client: IrcClient, msg: IrcMessage, time: Long) {
         val name = msg.param(0)
         val nick = msg.nick
@@ -1273,14 +1356,14 @@ class ChatEngine(
             if (net.config.autojoin.none { Irc.lower(it.substringBefore(' ')) == Irc.lower(name) }) setAutojoin(net, name, name)
             client.send("MODE $name")
             if (hasHistory(client)) askHistory(client, b)
-            add(b, LineKind.JOIN, "Has entrado en $name", nick = nick, self = true, time = time, noise = true)
+            add(b, LineKind.JOIN, joinText(true, nick, name), nick = nick, self = true, time = time, msgid = msg.msgid, noise = true)
             chatsDirty = true
             return
         }
         val b = chan(net, name) ?: return
         b.users[Irc.lower(nick)] = User(nick, host = userhost)
         b.usersDirty = true
-        add(b, LineKind.JOIN, "$nick ha entrado", nick = nick, time = time, noise = true, talker = talker(b, nick, time), detail = userhost)
+        add(b, LineKind.JOIN, joinText(false, nick, name), nick = nick, time = time, msgid = msg.msgid, noise = true, talker = talker(b, nick, time), detail = userhost)
     }
 
     private fun onPart(net: Net, msg: IrcMessage, time: Long) {
@@ -1292,15 +1375,15 @@ class ChatEngine(
             b.joining = false
             b.users.clear()
             b.usersDirty = true
-            add(b, LineKind.PART, "Has salido de ${b.title}", nick = nick, self = true, time = time)
+            add(b, LineKind.PART, partText(true, nick, b.title, reason), nick = nick, self = true, time = time, msgid = msg.msgid)
             chatsDirty = true
             return
         }
         b.users.remove(Irc.lower(nick))
         b.usersDirty = true
         add(
-            b, LineKind.PART, "$nick ha salido" + (if (reason.isNotEmpty()) " ($reason)" else ""),
-            nick = nick, time = time, noise = true, talker = talker(b, nick, time), detail = "${msg.user}@${msg.host}",
+            b, LineKind.PART, partText(false, nick, b.title, reason),
+            nick = nick, time = time, msgid = msg.msgid, noise = true, talker = talker(b, nick, time), detail = "${msg.user}@${msg.host}",
         )
     }
 
@@ -1308,13 +1391,12 @@ class ChatEngine(
         val nick = msg.nick
         if (me(net, nick)) return
         val key = Irc.lower(nick)
-        val reason = msg.param(0).removePrefix("Quit: ").removePrefix("Quit:").trim()
-        val text = "$nick se ha desconectado" + (if (reason.isNotEmpty()) " ($reason)" else "")
+        val text = quitText(nick, msg.param(0))
         for (b in net.buffers.values) {
             if (b.kind == BufferKind.CHANNEL) {
                 if (b.users.remove(key) == null) continue
                 b.usersDirty = true
-                add(b, LineKind.QUIT, text, nick = nick, time = time, noise = true, talker = talker(b, nick, time), detail = "${msg.user}@${msg.host}")
+                add(b, LineKind.QUIT, text, nick = nick, time = time, msgid = msg.msgid, noise = true, talker = talker(b, nick, time), detail = "${msg.user}@${msg.host}")
             } else if (b.kind == BufferKind.QUERY && b.id.key == key) {
                 add(b, LineKind.QUIT, "$nick se ha desconectado", nick = nick, time = time, store = false)
             }
@@ -1325,21 +1407,19 @@ class ChatEngine(
         val b = chan(net, msg.param(0)) ?: return
         val target = msg.param(1)
         val by = msg.nick
-        val reason = msg.param(2).takeIf { it.isNotEmpty() && it != target && it != by } ?: ""
-        val tail = if (reason.isNotEmpty()) " ($reason)" else ""
+        val text = kickText(net, b.title, by, target, msg.param(2))
         if (me(net, target)) {
             b.joined = false
             b.joining = false
             b.users.clear()
             b.usersDirty = true
-            val text = "$by te ha expulsado de ${b.title}$tail"
-            add(b, LineKind.KICK, text, nick = by, time = time)
+            add(b, LineKind.KICK, text, nick = by, time = time, msgid = msg.msgid)
             if (activeId != b.id) _events.tryEmit(EngineEvent.Message(text))
             chatsDirty = true
         } else {
             b.users.remove(Irc.lower(target))
             b.usersDirty = true
-            add(b, LineKind.KICK, if (me(net, by)) "Has expulsado a $target$tail" else "$by ha expulsado a $target$tail", nick = by, time = time)
+            add(b, LineKind.KICK, text, nick = by, time = time, msgid = msg.msgid)
         }
     }
 
@@ -1366,10 +1446,9 @@ class ChatEngine(
             b.usersDirty = true
             b.talkers.remove(oldKey)?.let { b.talkers[newKey] = it }
             shown = true
-            if (self) add(b, LineKind.NICK, "Ahora tu apodo es $new", nick = new, self = true, time = time)
-            else add(b, LineKind.NICK, "$old ahora es $new", nick = new, time = time, noise = true, talker = talker(b, new, time))
+            add(b, LineKind.NICK, nickText(self, old, new), nick = new, self = self, time = time, msgid = msg.msgid, noise = !self, talker = !self && talker(b, new, time))
         }
-        if (self && !shown) console(net, "Ahora tu apodo es $new", time = time)
+        if (self && !shown) console(net, nickText(true, old, new), time = time)
         if (!self) renameQuery(net, old, new)
     }
 
@@ -1430,7 +1509,7 @@ class ChatEngine(
             }
         }
         val setter = msg.nick.ifEmpty { msg.prefix }
-        add(b, LineKind.MODE, Modes.describe(setter, modes, args, { me(net, it) }, net.groups, net.prefix.modes), nick = setter, time = time)
+        add(b, LineKind.MODE, Modes.describe(setter, modes, args, { me(net, it) }, net.groups, net.prefix.modes), nick = setter, time = time, msgid = msg.msgid)
     }
 
     private fun onNumeric(net: Net, client: IrcClient, msg: IrcMessage, time: Long) {
@@ -1727,7 +1806,8 @@ class ChatEngine(
         const val CONSOLE_LINES = 500
         const val LOAD_LINES = 300
         const val MAX_LIST = 5000
-        const val HISTORY_FIRST = 50
+        const val HISTORY_FIRST = 100
+        const val REPEAT_SCAN = 500
         const val HISTORY_CATCHUP = 200
         const val TICK = 30_000L
         const val STATE_DELAY = 2_000L
