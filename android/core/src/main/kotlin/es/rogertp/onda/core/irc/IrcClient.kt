@@ -1,0 +1,481 @@
+package es.rogertp.onda.core.irc
+
+import es.rogertp.onda.core.model.NetworkConfig
+import es.rogertp.onda.core.net.Transport
+import es.rogertp.onda.core.net.TransportFactory
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.security.cert.CertificateException
+import java.util.Base64
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+import kotlin.random.Random
+
+/**
+ * Una conexión con un servidor IRC: abre el canal, se registra (capacidades, cuenta, apodo), mantiene viva
+ * la conexión y entrega cada mensaje recibido. Sirve para un solo intento; para reconectar se crea otra.
+ *
+ * Todo lo que no sea leer o escribir del canal ocurre en el hilo de [scope] (el del motor), así que quien la
+ * usa no necesita cerrojos.
+ */
+class IrcClient(
+    val network: NetworkConfig,
+    wantedNick: String,
+    private val username: String,
+    private val realname: String,
+    private val transports: TransportFactory,
+    private val scope: CoroutineScope,
+    private val io: CoroutineDispatcher,
+    private val listener: Listener,
+    private val mono: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
+    interface Listener {
+        /** El servidor nos ha aceptado: ya hay apodo definitivo. */
+        fun onRegistered(client: IrcClient) {}
+
+        /** Ha terminado el saludo del servidor: buen momento para entrar en los canales. */
+        fun onReady(client: IrcClient) {}
+
+        fun onMessage(client: IrcClient, msg: IrcMessage) {}
+
+        /** Se ha procesado todo lo recibido de una vez: momento de publicar los cambios. */
+        fun onBatch(client: IrcClient) {}
+
+        /** La conexión ha terminado. [error] indica que no fue a petición nuestra. */
+        fun onClosed(client: IrcClient, reason: String, error: Boolean) {}
+    }
+
+    var nick: String = wantedNick
+        private set
+    var registered = false
+        private set
+    var ready = false
+        private set
+    var closed = false
+        private set
+
+    /** Retardo medido con el servidor (ms), o -1. */
+    var lagMs = -1
+        private set
+
+    /** Cuenta con la que se ha iniciado sesión, si la hay. */
+    var account = ""
+        private set
+
+    /** El inicio de sesión con la cuenta ha fallado (la conexión sigue, sin identificar). */
+    var saslFailed = false
+        private set
+
+    val caps: MutableSet<String> = HashSet()
+    val isupport: MutableMap<String, String> = HashMap()
+
+    private val firstNick = wantedNick
+    private var transport: Transport? = null
+    private var job: Job? = null
+    private var writerJob: Job? = null
+    private val urgent = Channel<String>(Channel.UNLIMITED)
+    private val queue = Channel<String>(Channel.UNLIMITED)
+
+    private val available = HashMap<String, String>()
+    private var capRequested = false
+    private var capEnded = false
+    private var saslInProgress = false
+    private var nickTries = 0
+    private var serverError = ""
+    private var quitting = false
+    private var startedAt = 0L
+    private var lastRx = 0L
+    private var pingSentAt = 0L
+
+    val hasSaslLogin: Boolean get() = network.saslAccount.isNotEmpty() && network.saslPassword.isNotEmpty()
+
+    fun has(cap: String): Boolean = cap in caps
+
+    val chanTypes: String get() = isupport["CHANTYPES"]?.ifEmpty { null } ?: "#&"
+
+    fun isChannel(name: String): Boolean = name.isNotEmpty() && name[0] in chanTypes
+
+    fun start() {
+        startedAt = mono()
+        lastRx = startedAt
+        job = scope.launch {
+            val t = try {
+                withContext(io) { transports.open(network.host, network.port, network.tls, network.allowInvalidCert, CONNECT_TIMEOUT) }
+            } catch (e: Exception) {
+                finish(describe(e, network), true)
+                return@launch
+            }
+            if (closed) {
+                runCatching { t.close() }
+                return@launch
+            }
+            transport = t
+            writerJob = scope.launch(io) { writeLoop(t) }
+            register()
+            scope.launch {
+                delay(REGISTER_TIMEOUT)
+                if (!registered && !closed) finish("El servidor no ha respondido a tiempo.", true)
+            }
+            readLoop(t)
+        }
+    }
+
+    /** Envía una línea respetando el límite de velocidad del servidor. */
+    fun send(line: String) {
+        if (!closed) queue.trySend(Irc.oneLine(line))
+    }
+
+    /** Envía una línea cuanto antes (registro, respuestas a PING). */
+    fun sendNow(line: String) {
+        if (!closed) urgent.trySend(Irc.oneLine(line))
+    }
+
+    /** Despedirse y cerrar. */
+    fun quit(message: String) {
+        if (closed) return
+        if (transport == null) {
+            finish("", false)
+            return
+        }
+        quitting = true
+        sendNow(Irc.format("QUIT", listOf(message)))
+        scope.launch {
+            delay(1500)
+            finish("", false)
+        }
+    }
+
+    fun close(reason: String = "", error: Boolean = false) = finish(reason, error)
+
+    /** Comprobación periódica (la llama el motor): pregunta al servidor si lleva mucho callado. */
+    fun tick() {
+        if (closed || !registered) return
+        if (pingSentAt == 0L && mono() - lastRx >= IDLE_PING) ping(PING_GRACE)
+    }
+
+    /** Comprueba ya si la conexión sigue viva (ha cambiado la red del móvil, o se quiere enviar tras un rato callados). */
+    fun nudge(graceMs: Long = 10_000) {
+        if (closed || !registered || pingSentAt != 0L) return
+        ping(graceMs)
+    }
+
+    /** Milisegundos desde que se recibió algo del servidor. */
+    fun silence(): Long = mono() - lastRx
+
+    private fun ping(graceMs: Long) {
+        val sent = mono()
+        pingSentAt = sent
+        sendNow("PING :lag$sent")
+        scope.launch {
+            delay(graceMs)
+            if (!closed && pingSentAt == sent && lastRx <= sent) finish("Se ha perdido la conexión con el servidor.", true)
+        }
+    }
+
+    private fun register() {
+        sendNow("CAP LS 302")
+        if (network.password.isNotEmpty()) sendNow(Irc.format("PASS", listOf(network.password)))
+        sendNow(Irc.format("NICK", listOf(nick)))
+        sendNow(Irc.format("USER", listOf(username.ifEmpty { "onda" }, "0", "*", realname.ifEmpty { nick })))
+    }
+
+    private suspend fun writeLoop(t: Transport) {
+        var budget = BURST * COST
+        var last = mono()
+        try {
+            while (true) {
+                val now = mono()
+                budget = minOf(BURST * COST, budget + (now - last))
+                last = now
+                val line: String = if (budget >= COST) {
+                    select {
+                        urgent.onReceive { it }
+                        queue.onReceive {
+                            budget -= COST
+                            it
+                        }
+                    }
+                } else {
+                    withTimeoutOrNull(COST - budget) { urgent.receive() } ?: continue
+                }
+                t.output.write((line + "\r\n").toByteArray(Charsets.UTF_8))
+                t.output.flush()
+            }
+        } catch (_: ClosedReceiveChannelException) {
+        } catch (e: IOException) {
+            scope.launch { finish(if (quitting) "" else describe(e, network), !quitting) }
+        }
+    }
+
+    private suspend fun readLoop(t: Transport) {
+        val chunk = ByteArray(8192)
+        var line = ByteArray(1024)
+        var len = 0
+        var skipping = false
+        var reason: String
+        try {
+            while (true) {
+                val n = withContext(io) { t.input.read(chunk) }
+                if (n < 0) {
+                    reason = "El servidor ha cerrado la conexión."
+                    break
+                }
+                if (closed) return
+                lastRx = mono()
+                for (i in 0 until n) {
+                    val b = chunk[i]
+                    if (b == '\n'.code.toByte()) {
+                        if (!skipping) {
+                            val end = if (len > 0 && line[len - 1] == '\r'.code.toByte()) len - 1 else len
+                            if (end > 0) handle(LineDecoder.decode(line, 0, end))
+                        }
+                        len = 0
+                        skipping = false
+                    } else if (!skipping) {
+                        if (len == line.size) {
+                            if (len >= MAX_LINE) {
+                                skipping = true
+                                continue
+                            }
+                            line = line.copyOf(len * 2)
+                        }
+                        line[len++] = b
+                    }
+                    if (closed) return
+                }
+                listener.onBatch(this)
+            }
+        } catch (e: IOException) {
+            reason = describe(e, network)
+        }
+        if (closed) return
+        when {
+            quitting -> finish("", false)
+            serverError.isNotEmpty() -> finish("El servidor ha cerrado la conexión: $serverError", true)
+            else -> finish(reason, true)
+        }
+    }
+
+    private fun finish(reason: String, error: Boolean) {
+        if (closed) return
+        closed = true
+        urgent.close()
+        queue.close()
+        val t = transport
+        transport = null
+        if (t != null) scope.launch(io) { runCatching { t.close() } }
+        writerJob?.cancel()
+        listener.onClosed(this, reason, error)
+        listener.onBatch(this)
+        job?.cancel()
+    }
+
+    private fun handle(text: String) {
+        val msg = Irc.parse(text) ?: return
+        when (msg.command) {
+            "PING" -> {
+                sendNow(Irc.format("PONG", listOf(msg.last)))
+                return
+            }
+            "PONG" -> {
+                val token = msg.last
+                if (token.startsWith("lag")) {
+                    token.substring(3).toLongOrNull()?.let { sent ->
+                        lagMs = (mono() - sent).coerceIn(0, 600_000).toInt()
+                        if (pingSentAt == sent) pingSentAt = 0
+                    }
+                    return
+                }
+            }
+            "CAP" -> {
+                handleCap(msg)
+                return
+            }
+            "AUTHENTICATE" -> {
+                if (msg.param(0) == "+") sendSaslPayload()
+                return
+            }
+            "900" -> account = msg.param(2)
+            "903", "907" -> endSasl()
+            "902", "904", "905", "906" -> {
+                saslFailed = true
+                endSasl()
+            }
+            "001" -> {
+                registered = true
+                if (msg.param(0).isNotEmpty()) nick = msg.param(0)
+                listener.onRegistered(this)
+                scope.launch {
+                    delay(READY_FALLBACK)
+                    markReady()
+                }
+            }
+            "005" -> {
+                for (i in 1 until msg.params.size - 1) {
+                    val token = msg.params[i]
+                    if (token.startsWith("-")) isupport.remove(token.substring(1))
+                    else isupport[token.substringBefore('=')] = token.substringAfter('=', "")
+                }
+            }
+            "376", "422" -> markReady()
+            "433", "436", "437" -> if (!registered) {
+                nickTries++
+                nick = alternative(nickTries)
+                sendNow(Irc.format("NICK", listOf(nick)))
+            }
+            "432" -> if (!registered) {
+                if (nickTries >= 100) {
+                    finish("El servidor no acepta el apodo «$firstNick».", true)
+                    return
+                }
+                nickTries = 100
+                nick = "Onda" + Random.nextInt(1000, 9999)
+                sendNow(Irc.format("NICK", listOf(nick)))
+            }
+            "NICK" -> if (Irc.lower(msg.nick) == Irc.lower(nick) && msg.param(0).isNotEmpty()) nick = msg.param(0)
+            "ERROR" -> serverError = msg.last
+        }
+        if (pingSentAt != 0L && lastRx > pingSentAt) pingSentAt = 0
+        listener.onMessage(this, msg)
+    }
+
+    private fun markReady() {
+        if (ready || closed || !registered) return
+        ready = true
+        listener.onReady(this)
+        listener.onBatch(this)
+    }
+
+    private fun alternative(tries: Int): String = when {
+        tries <= 3 && firstNick.length + tries <= 30 -> firstNick + "_".repeat(tries)
+        else -> firstNick.take(8) + Random.nextInt(100, 999)
+    }
+
+    private fun handleCap(msg: IrcMessage) {
+        when (msg.param(1).uppercase()) {
+            "LS" -> {
+                val more = msg.params.size > 3 && msg.param(2) == "*"
+                readCaps(msg.last)
+                if (!more && !capRequested) requestCaps()
+            }
+            "NEW" -> {
+                readCaps(msg.last)
+                val fresh = WANTED_CAPS.filter { it in available && it !in caps }
+                if (fresh.isNotEmpty()) sendNow("CAP REQ :" + fresh.joinToString(" "))
+            }
+            "DEL" -> for (c in msg.last.split(' ')) {
+                caps.remove(c)
+                available.remove(c)
+            }
+            "ACK" -> {
+                for (c in msg.last.split(' ')) {
+                    if (c.startsWith("-")) caps.remove(c.substring(1)) else if (c.isNotEmpty()) caps.add(c.substringBefore('='))
+                }
+                if (!registered && !capEnded && !saslInProgress) {
+                    if ("sasl" in caps && hasSaslLogin) startSasl() else endCaps()
+                }
+            }
+            "NAK" -> if (!registered && !saslInProgress) endCaps()
+        }
+    }
+
+    private fun readCaps(list: String) {
+        for (c in list.split(' ')) if (c.isNotEmpty()) available[c.substringBefore('=')] = c.substringAfter('=', "")
+    }
+
+    private fun requestCaps() {
+        capRequested = true
+        val wanted = WANTED_CAPS.filter { it in available }.toMutableList()
+        val mechanisms = available["sasl"]
+        if (hasSaslLogin && mechanisms != null && (mechanisms.isEmpty() || mechanisms.split(',').any { it.equals("PLAIN", ignoreCase = true) })) wanted += "sasl"
+        if (wanted.isEmpty()) endCaps() else sendNow("CAP REQ :" + wanted.joinToString(" "))
+    }
+
+    private fun endCaps() {
+        if (capEnded) return
+        capEnded = true
+        if (!registered) sendNow("CAP END")
+    }
+
+    private fun startSasl() {
+        saslInProgress = true
+        sendNow("AUTHENTICATE PLAIN")
+        scope.launch {
+            delay(SASL_TIMEOUT)
+            if (saslInProgress && !closed) {
+                saslFailed = true
+                endSasl()
+            }
+        }
+    }
+
+    private fun sendSaslPayload() {
+        if (!saslInProgress) return
+        val raw = "${network.saslAccount}\u0000${network.saslAccount}\u0000${network.saslPassword}".toByteArray(Charsets.UTF_8)
+        val encoded = Base64.getEncoder().encodeToString(raw)
+        var i = 0
+        while (i < encoded.length) {
+            val end = minOf(encoded.length, i + 400)
+            sendNow("AUTHENTICATE " + encoded.substring(i, end))
+            i = end
+        }
+        if (encoded.length % 400 == 0) sendNow("AUTHENTICATE +")
+    }
+
+    private fun endSasl() {
+        if (!saslInProgress) return
+        saslInProgress = false
+        endCaps()
+    }
+
+    companion object {
+        val WANTED_CAPS = listOf(
+            "server-time", "message-tags", "multi-prefix", "away-notify", "account-notify", "extended-join", "chghost", "batch",
+            "echo-message", "cap-notify", "userhost-in-names", "account-tag", "setname", "invite-notify", "draft/chathistory", "chathistory",
+        )
+        const val CONNECT_TIMEOUT = 15_000
+        const val REGISTER_TIMEOUT = 45_000L
+        const val SASL_TIMEOUT = 20_000L
+        const val READY_FALLBACK = 4_000L
+
+        /** Si el servidor lleva este tiempo callado, se le pregunta si sigue ahí. */
+        const val IDLE_PING = 120_000L
+        const val PING_GRACE = 45_000L
+
+        /** Límite de velocidad: ráfaga de [BURST] líneas y después una cada [COST] ms. */
+        const val BURST = 4
+        const val COST = 600L
+        const val MAX_LINE = 16 * 1024
+
+        /** Explica un fallo de conexión en castellano llano. */
+        fun describe(e: Throwable, network: NetworkConfig): String {
+            val message = e.message ?: ""
+            return when {
+                e is UnknownHostException -> "No se encuentra el servidor «${network.host}». Revisa la dirección o tu conexión a internet."
+                e is SocketTimeoutException -> "El servidor no responde."
+                e is NoRouteToHostException || message.contains("unreachable", ignoreCase = true) -> "No hay conexión a internet."
+                e is ConnectException -> "El servidor no acepta conexiones en el puerto ${network.port}."
+                e is SSLPeerUnverifiedException || e.cause is CertificateException || (e is SSLHandshakeException && message.contains("ertificat")) || message.contains("Trust anchor") ->
+                    "El certificado de seguridad del servidor no es válido."
+                e is SSLException && (message.contains("plaintext", ignoreCase = true) || message.contains("Unrecognized SSL", ignoreCase = true) || message.contains("record", ignoreCase = true) || message.contains("WRONG_VERSION", ignoreCase = true)) ->
+                    "Ese puerto no admite conexión cifrada. Prueba con el 6697 o desactiva el cifrado."
+                e is SSLException -> "No se ha podido establecer la conexión cifrada."
+                else -> "Se ha cortado la conexión."
+            }
+        }
+    }
+}

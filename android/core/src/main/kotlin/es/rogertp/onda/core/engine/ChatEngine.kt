@@ -1,0 +1,1729 @@
+package es.rogertp.onda.core.engine
+
+import es.rogertp.onda.core.irc.Formatting
+import es.rogertp.onda.core.irc.Irc
+import es.rogertp.onda.core.irc.IrcClient
+import es.rogertp.onda.core.irc.IrcMessage
+import es.rogertp.onda.core.model.AppConfig
+import es.rogertp.onda.core.model.BufferId
+import es.rogertp.onda.core.model.BufferKind
+import es.rogertp.onda.core.model.BufferState
+import es.rogertp.onda.core.model.ChannelListEntry
+import es.rogertp.onda.core.model.ChannelListState
+import es.rogertp.onda.core.model.ChannelUser
+import es.rogertp.onda.core.model.ChatLine
+import es.rogertp.onda.core.model.ChatSummary
+import es.rogertp.onda.core.model.ConnState
+import es.rogertp.onda.core.model.LineKind
+import es.rogertp.onda.core.model.NetworkConfig
+import es.rogertp.onda.core.model.NetworkStatus
+import es.rogertp.onda.core.model.Nicks
+import es.rogertp.onda.core.model.Settings
+import es.rogertp.onda.core.model.WhoisInfo
+import es.rogertp.onda.core.net.SocketTransports
+import es.rogertp.onda.core.net.TransportFactory
+import es.rogertp.onda.core.text.ModeGroups
+import es.rogertp.onda.core.text.Modes
+import es.rogertp.onda.core.text.NumericView
+import es.rogertp.onda.core.text.Numerics
+import es.rogertp.onda.core.text.PrefixInfo
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.random.Random
+
+/** Cosas que el motor avisa a la app una sola vez (no son estado). */
+sealed interface EngineEvent {
+    /** Mención o privado que merece un aviso. */
+    data class Notify(
+        val buffer: BufferId,
+        val title: String,
+        val networkName: String,
+        val nick: String,
+        val text: String,
+        val isPrivate: Boolean,
+        val time: Long,
+    ) : EngineEvent
+
+    /** Se ha leído un chat: sus avisos ya sobran. */
+    data class Read(val buffer: BufferId) : EngineEvent
+
+    /** Conviene abrir este chat (p. ej. tras /join o /query). */
+    data class OpenChat(val buffer: BufferId) : EngineEvent
+
+    /** Enseñar la ficha de una persona (p. ej. tras /whois). */
+    data class ShowWhois(val network: String, val nick: String) : EngineEvent
+
+    /** Un chat privado ha cambiado de nombre porque la persona ha cambiado de apodo. */
+    data class Renamed(val from: BufferId, val to: BufferId) : EngineEvent
+
+    /** Aviso breve para enseñar un momento en pantalla. */
+    data class Message(val text: String) : EngineEvent
+}
+
+/** Lo que se recuerda entre sesiones además de la configuración. */
+@Serializable
+internal data class SavedState(
+    /** Privados abiertos de cada red. */
+    val queries: Map<String, List<String>> = emptyMap(),
+    /** Hora de la última línea leída de cada chat. */
+    val lastRead: Map<String, Long> = emptyMap(),
+)
+
+@Serializable
+internal data class StoredLine(
+    val t: Long,
+    val k: String,
+    val x: String,
+    val n: String = "",
+    val p: String = "",
+    val s: Boolean = false,
+    val h: Boolean = false,
+    val m: String = "",
+)
+
+/**
+ * El motor de Onda: mantiene las conexiones, los chats y sus líneas, y publica todo como estado inmutable
+ * para la interfaz. Todo su estado se toca desde un único hilo; los métodos públicos se pueden llamar desde
+ * cualquiera.
+ */
+class ChatEngine(
+    private val storage: Storage,
+    private val transports: TransportFactory = SocketTransports,
+    actor: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val zone: TimeZone = TimeZone.getDefault(),
+    private val retryDelays: LongArray = RETRY_DELAYS,
+) {
+    private class User(var nick: String, var prefix: String = "", var away: Boolean = false, var host: String = "")
+
+    private class Buf(val net: Net, var id: BufferId, var title: String, val kind: BufferKind, val created: Long) {
+        val lines = ArrayList<ChatLine>()
+        val users = HashMap<String, User>()
+        var names: HashMap<String, User>? = null
+        var topic = ""
+        var joined = kind != BufferKind.CHANNEL
+        var joining = false
+        val modes = HashMap<Char, String>()
+        var unread = 0
+        var mentions = 0
+        var readMarker = Long.MAX_VALUE
+        var lastRead = 0L
+        val talkers = HashMap<String, Long>()
+        val msgids = HashSet<String>()
+        val pending = ArrayList<Long>()
+        var preview: ChatLine? = null
+        var lastTime = 0L
+        var usersDirty = true
+        var usersSnapshot: List<ChannelUser> = emptyList()
+        var draft = ""
+        var lastAway = ""
+        lateinit var flow: MutableStateFlow<BufferState?>
+    }
+
+    private class Net(var config: NetworkConfig) {
+        val id: String get() = config.id
+        var client: IrcClient? = null
+        var state = ConnState.DISCONNECTED
+        var wanted = false
+        var attempts = 0
+        var retryJob: Job? = null
+        var retryAt = 0L
+        var error = ""
+        var nick = ""
+        var away = false
+        val buffers = LinkedHashMap<String, Buf>()
+        var prefix = PrefixInfo()
+        var groups = ModeGroups()
+        val batches = HashMap<String, String>()
+        val ctcpTimes = ArrayDeque<Long>()
+        var list: ArrayList<ChannelListEntry>? = null
+        var listJob: Job? = null
+        var whoisJob: Job? = null
+    }
+
+    /** Un fallo interno que no debe tumbar el motor; la app lo puede registrar. */
+    @Volatile
+    var onError: (Throwable) -> Unit = {}
+
+    private val scope = CoroutineScope(SupervisorJob() + actor + CoroutineExceptionHandler { _, e -> onError(e) })
+    private val disk = io.limitedParallelism(1)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val _config = MutableStateFlow(AppConfig())
+    private val _loaded = MutableStateFlow(false)
+    private val _networks = MutableStateFlow<List<NetworkStatus>>(emptyList())
+    private val _chats = MutableStateFlow<List<ChatSummary>>(emptyList())
+    private val _whois = MutableStateFlow<WhoisInfo?>(null)
+    private val _lists = MutableStateFlow<Map<String, ChannelListState>>(emptyMap())
+    private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val flows = ConcurrentHashMap<BufferId, MutableStateFlow<BufferState?>>()
+
+    val config: StateFlow<AppConfig> get() = _config
+
+    /** La configuración guardada ya se ha leído (antes de eso no se sabe si hay que enseñar la bienvenida). */
+    val loaded: StateFlow<Boolean> get() = _loaded
+    val networks: StateFlow<List<NetworkStatus>> get() = _networks
+    val chats: StateFlow<List<ChatSummary>> get() = _chats
+    val whois: StateFlow<WhoisInfo?> get() = _whois
+    val channelLists: StateFlow<Map<String, ChannelListState>> get() = _lists
+    val events: SharedFlow<EngineEvent> get() = _events
+
+    /** El contenido de un chat; vale null si el chat no existe (o se ha cerrado). */
+    fun buffer(id: BufferId): StateFlow<BufferState?> = flows.getOrPut(id) { MutableStateFlow(null) }
+
+    private val nets = LinkedHashMap<String, Net>()
+    private var saved = SavedState()
+    private var nextId = 1L
+    private var activeId: BufferId? = null
+    private var online = true
+    private var started = false
+    private val dirty = LinkedHashSet<Buf>()
+    private var chatsDirty = false
+    private var netsDirty = false
+    private var stateDirty = false
+    private var stateJob: Job? = null
+    private val pendingLines = HashMap<BufferId, ArrayList<String>>()
+    private var linesJob: Job? = null
+    private val settings: Settings get() = _config.value.settings
+
+    // ───────────────────────── API pública ─────────────────────────
+
+    /** Lee lo guardado y conecta las redes que lo tengan pedido. */
+    fun start() = post {
+        if (started) return@post
+        started = true
+        val cfg = storage.read(CONFIG)?.let { runCatching { json.decodeFromString<AppConfig>(it) }.getOrNull() } ?: AppConfig()
+        saved = storage.read(STATE)?.let { runCatching { json.decodeFromString<SavedState>(it) }.getOrNull() } ?: SavedState()
+        _config.value = cfg
+        for (n in cfg.networks) addNet(n)
+        flush()
+        _loaded.value = true
+        if (cfg.onboarded) for (net in nets.values) if (net.config.autoconnect) connectNet(net)
+        scope.launch {
+            while (true) {
+                delay(TICK)
+                for (net in nets.values) net.client?.tick()
+            }
+        }
+    }
+
+    /** Termina la bienvenida: guarda el apodo y la primera red, y conecta. */
+    fun completeOnboarding(nick: String, network: NetworkConfig) = post {
+        val cfg = _config.value
+        val net = network.copy(id = network.id.ifEmpty { "red" })
+        setConfig(cfg.copy(settings = cfg.settings.copy(nick = Nicks.clean(nick)), networks = cfg.networks.filter { it.id != net.id } + net, onboarded = true))
+        val existing = nets[net.id]
+        if (existing == null) addNet(net) else existing.config = net
+        nets[net.id]?.let { connectNet(it) }
+    }
+
+    fun updateSettings(change: (Settings) -> Settings) = post {
+        val cfg = _config.value
+        val next = change(cfg.settings)
+        if (next == cfg.settings) return@post
+        setConfig(cfg.copy(settings = next))
+        if (next.muted != cfg.settings.muted || next.ignore != cfg.settings.ignore) {
+            for (net in nets.values) for (b in net.buffers.values) touch(b)
+            chatsDirty = true
+        }
+    }
+
+    /** Cambia el apodo general (y lo pide en las redes conectadas que no tengan uno propio). */
+    fun setNick(nick: String) = post {
+        val clean = Nicks.clean(nick)
+        if (clean.isEmpty()) return@post
+        val cfg = _config.value
+        setConfig(cfg.copy(settings = cfg.settings.copy(nick = clean)))
+        for (net in nets.values) {
+            if (net.config.nick.isNotEmpty()) continue
+            val c = net.client
+            if (c != null && c.registered) c.send(Irc.format("NICK", listOf(clean))) else if (c == null) net.nick = clean
+        }
+        netsDirty = true
+    }
+
+    /** Añade una red o cambia sus datos. Si cambian los datos de conexión de una red conectada, reconecta. */
+    fun saveNetwork(network: NetworkConfig) = post {
+        val cfg = _config.value
+        val old = cfg.networks.firstOrNull { it.id == network.id }
+        val fixed = if (old != null) network.copy(autojoin = old.autojoin) else network
+        setConfig(cfg.copy(networks = if (old == null) cfg.networks + fixed else cfg.networks.map { if (it.id == fixed.id) fixed else it }))
+        val net = nets[fixed.id]
+        if (net == null) {
+            val created = addNet(fixed)
+            if (fixed.autoconnect) connectNet(created)
+        } else {
+            val reconnect = old == null || old.host != fixed.host || old.port != fixed.port || old.tls != fixed.tls || old.password != fixed.password ||
+                old.saslAccount != fixed.saslAccount || old.saslPassword != fixed.saslPassword || old.allowInvalidCert != fixed.allowInvalidCert || old.nick != fixed.nick
+            net.config = fixed
+            for (b in net.buffers.values) touch(b)
+            if (reconnect && (net.wanted || net.client != null)) {
+                net.client?.let { c ->
+                    net.client = null
+                    c.quit(settings.quitMessage)
+                }
+                net.state = ConnState.DISCONNECTED
+                connectNet(net)
+            }
+        }
+        netsDirty = true
+        chatsDirty = true
+    }
+
+    fun removeNetwork(id: String) = post {
+        val net = nets.remove(id) ?: return@post
+        net.wanted = false
+        net.retryJob?.cancel()
+        net.client?.let { c ->
+            net.client = null
+            c.quit(settings.quitMessage)
+        }
+        for (b in net.buffers.values) {
+            b.flow.value = null
+            dirty.remove(b)
+            pendingLines.remove(b.id)
+        }
+        if (activeId?.network == id) activeId = null
+        val cfg = _config.value
+        setConfig(cfg.copy(networks = cfg.networks.filter { it.id != id }))
+        saved = saved.copy(queries = saved.queries - id, lastRead = saved.lastRead.filterKeys { BufferId.parse(it)?.network != id })
+        stateChanged()
+        _lists.value = _lists.value - id
+        onDisk { storage.deleteNetwork(id) }
+        netsDirty = true
+        chatsDirty = true
+    }
+
+    fun connect(network: String) = post { nets[network]?.let { connectNet(it) } }
+
+    fun disconnect(network: String) = post {
+        val net = nets[network] ?: return@post
+        net.wanted = false
+        net.retryJob?.cancel()
+        net.retryJob = null
+        net.retryAt = 0
+        net.error = ""
+        val c = net.client
+        if (c != null) c.quit(settings.quitMessage) else net.state = ConnState.DISCONNECTED
+        netsDirty = true
+    }
+
+    /** El móvil ha ganado o perdido la conexión a internet (o ha cambiado de red). */
+    fun networkChanged(available: Boolean) = post {
+        online = available
+        for (net in nets.values) {
+            val c = net.client
+            if (available) {
+                if (c == null) {
+                    if (net.wanted) connectNet(net)
+                } else {
+                    c.nudge(NUDGE_GRACE)
+                }
+            } else if (c == null && net.wanted) {
+                net.retryJob?.cancel()
+                net.retryJob = null
+                net.retryAt = 0
+                net.error = WAITING_NETWORK
+                netsDirty = true
+            }
+        }
+    }
+
+    /** La app vuelve a estar a la vista: si alguna red se quedó desconectada, se intenta ya. */
+    fun resume() = post {
+        for (net in nets.values) {
+            val c = net.client
+            if (c == null) {
+                if (net.wanted && online) connectNet(net)
+            } else if (c.silence() > 30_000) {
+                c.nudge(NUDGE_GRACE)
+            }
+        }
+    }
+
+    /** Escribe ya en disco lo pendiente (la app pasa a segundo plano). */
+    fun persistNow() = post {
+        flushLines()
+        if (stateDirty) saveState()
+    }
+
+    /** El chat que el usuario tiene delante: sus mensajes se dan por leídos. */
+    fun setActive(id: BufferId) = post {
+        val previous = activeId
+        if (previous != null && previous != id) leave(previous)
+        activeId = id
+        val b = find(id) ?: return@post
+        if (b.unread == 0 && b.mentions == 0) b.readMarker = Long.MAX_VALUE
+        b.unread = 0
+        b.mentions = 0
+        markRead(b)
+        touch(b)
+        chatsDirty = true
+        _events.tryEmit(EngineEvent.Read(id))
+    }
+
+    /** El usuario deja de ver ese chat (si es el que estaba activo). */
+    fun clearActive(id: BufferId) = post {
+        if (activeId == id) {
+            leave(id)
+            activeId = null
+        }
+    }
+
+    fun saveDraft(id: BufferId, text: String) = post { find(id)?.draft = text }
+
+    /** Borrador guardado de un chat (lectura aproximada, para rellenar el campo al abrirlo). */
+    fun draft(id: BufferId): String = drafts[id] ?: ""
+
+    private val drafts = ConcurrentHashMap<BufferId, String>()
+
+    /** Lo que el usuario escribe en un chat: texto o una orden con «/». */
+    fun send(id: BufferId, text: String) = post {
+        val b = find(id) ?: return@post
+        for (line in text.split('\n')) {
+            val l = line.trimEnd('\r')
+            if (l.isBlank()) continue
+            if (l.startsWith("/") && !l.startsWith("//")) command(b, l.substring(1)) else say(b, if (l.startsWith("//")) l.substring(1) else l)
+        }
+    }
+
+    /** Entrar en un canal (y dejarlo guardado para las próximas veces). */
+    fun join(network: String, channel: String, key: String = "") = post { nets[network]?.let { joinChannel(it, channel, key, open = false) } }
+
+    /** Abrir un chat a partir de lo que se escribe en «Nuevo chat»: canal (#…) o apodo. */
+    fun openTarget(network: String, target: String) = post {
+        val net = nets[network] ?: return@post
+        val name = target.trim()
+        if (name.isEmpty()) return@post
+        if (isChannelName(net, name)) joinChannel(net, name, "", open = true)
+        else {
+            val b = query(net, Nicks.clean(name).ifEmpty { return@post })
+            _events.tryEmit(EngineEvent.OpenChat(b.id))
+        }
+    }
+
+    fun openQuery(network: String, nick: String) = post {
+        val net = nets[network] ?: return@post
+        val b = query(net, nick)
+        _events.tryEmit(EngineEvent.OpenChat(b.id))
+    }
+
+    /** Volver a entrar en un canal del que se salió (expulsión, error al entrar…). */
+    fun rejoin(id: BufferId) = post {
+        val b = find(id) ?: return@post
+        if (b.kind == BufferKind.CHANNEL) joinChannel(b.net, b.title, "", open = false)
+    }
+
+    /** Salir de un canal o cerrar un privado: el chat desaparece de la lista. */
+    fun closeChat(id: BufferId, reason: String = "") = post {
+        val b = find(id) ?: return@post
+        if (b.kind == BufferKind.STATUS) return@post
+        closeBuf(b, reason)
+    }
+
+    fun setMuted(id: BufferId, muted: Boolean) = updateSettings { s ->
+        val key = id.toString()
+        if (muted) (if (key in s.muted) s else s.copy(muted = s.muted + key)) else s.copy(muted = s.muted - key)
+    }
+
+    fun setIgnored(nick: String, ignored: Boolean) = updateSettings { s ->
+        val has = s.ignore.any { Nicks.same(it, nick) }
+        when {
+            ignored && !has -> s.copy(ignore = s.ignore + nick)
+            !ignored && has -> s.copy(ignore = s.ignore.filter { !Nicks.same(it, nick) })
+            else -> s
+        }
+    }
+
+    fun setAway(away: Boolean) = post {
+        for (net in nets.values) {
+            val c = net.client ?: continue
+            if (!c.registered) continue
+            c.send(if (away) Irc.format("AWAY", listOf(settings.awayMessage.ifBlank { "Ausente" })) else "AWAY")
+        }
+    }
+
+    /** Pide la información de una persona; el resultado llega por [whois]. */
+    fun requestWhois(network: String, nick: String) = post { nets[network]?.let { askWhois(it, nick) } }
+
+    fun clearWhois() = post { _whois.value = null }
+
+    /** Pide la lista de canales de una red; el resultado llega por [channelLists]. */
+    fun requestList(network: String) = post { nets[network]?.let { askList(it) } }
+
+    fun setOp(id: BufferId, nick: String, on: Boolean) = post { find(id)?.let { mode(it, if (on) "+o" else "-o", listOf(nick)) } }
+
+    fun setVoice(id: BufferId, nick: String, on: Boolean) = post { find(id)?.let { mode(it, if (on) "+v" else "-v", listOf(nick)) } }
+
+    fun kick(id: BufferId, nick: String, reason: String) = post {
+        val b = find(id) ?: return@post
+        b.net.client?.send(Irc.format("KICK", if (reason.isBlank()) listOf(b.title, nick) else listOf(b.title, nick, reason)))
+    }
+
+    fun ban(id: BufferId, nick: String, alsoKick: Boolean, reason: String = "") = post {
+        val b = find(id) ?: return@post
+        val mask = if (Modes.isMask(nick)) nick else Modes.banMask(nick, b.users[Irc.lower(nick)]?.host?.ifEmpty { null })
+        mode(b, "+b", listOf(mask))
+        if (alsoKick && !Modes.isMask(nick)) b.net.client?.send(Irc.format("KICK", if (reason.isBlank()) listOf(b.title, nick) else listOf(b.title, nick, reason)))
+    }
+
+    /** Cierra todo (para pruebas o al salir del todo). */
+    fun shutdown() {
+        post {
+            flushLines()
+            if (stateDirty) saveState()
+            for (net in nets.values) {
+                net.wanted = false
+                net.retryJob?.cancel()
+                net.client?.close()
+            }
+        }
+        scope.launch {
+            delay(200)
+            scope.cancel()
+        }
+    }
+
+    // ───────────────────────── Interior: estado y publicación ─────────────────────────
+
+    private fun post(block: () -> Unit): Job = scope.launch {
+        try {
+            block()
+        } catch (e: Exception) {
+            onError(e)
+        }
+        flush()
+    }
+
+    private fun onDisk(block: () -> Unit) {
+        scope.launch(disk) { runCatching(block) }
+    }
+
+    private fun setConfig(cfg: AppConfig) {
+        _config.value = cfg
+        val text = json.encodeToString(AppConfig.serializer(), cfg)
+        onDisk { storage.write(CONFIG, text) }
+    }
+
+    private fun stateChanged() {
+        stateDirty = true
+        if (stateJob == null) {
+            stateJob = scope.launch {
+                delay(STATE_DELAY)
+                stateJob = null
+                if (stateDirty) saveState()
+            }
+        }
+    }
+
+    private fun saveState() {
+        stateDirty = false
+        val queries = HashMap<String, List<String>>()
+        val lastRead = HashMap<String, Long>()
+        for (net in nets.values) {
+            val q = net.buffers.values.filter { it.kind == BufferKind.QUERY }.map { it.title }
+            if (q.isNotEmpty()) queries[net.id] = q
+            for (b in net.buffers.values) if (b.lastRead > 0 && b.kind != BufferKind.STATUS) lastRead[b.id.toString()] = b.lastRead
+        }
+        saved = SavedState(queries, lastRead)
+        val text = json.encodeToString(SavedState.serializer(), saved)
+        onDisk { storage.write(STATE, text) }
+    }
+
+    private fun persist(b: Buf, line: ChatLine) {
+        if (b.kind == BufferKind.STATUS || line.noise || !(line.kind.isMessage || line.kind == LineKind.KICK || line.kind == LineKind.TOPIC)) return
+        val stored = StoredLine(line.time, line.kind.name, line.text, line.nick, line.prefix, line.self, line.highlight, line.msgid)
+        pendingLines.getOrPut(b.id) { ArrayList() }.add(json.encodeToString(StoredLine.serializer(), stored))
+        if (linesJob == null) {
+            linesJob = scope.launch {
+                delay(LINES_DELAY)
+                linesJob = null
+                flushLines()
+            }
+        }
+    }
+
+    private fun flushLines() {
+        if (pendingLines.isEmpty()) return
+        val batch = HashMap(pendingLines)
+        pendingLines.clear()
+        onDisk { for ((id, lines) in batch) storage.appendLines(id, lines) }
+    }
+
+    private fun touch(b: Buf) {
+        dirty.add(b)
+    }
+
+    private fun flush() {
+        if (dirty.isNotEmpty()) {
+            for (b in dirty) if (b.net.buffers[b.id.key] === b && nets[b.net.id] === b.net) publish(b)
+            dirty.clear()
+        }
+        if (chatsDirty) {
+            chatsDirty = false
+            _chats.value = nets.values.flatMap { net -> net.buffers.values.filter { it.kind != BufferKind.STATUS }.map { summary(it) } }
+                .sortedByDescending { maxOf(it.lastTime, sortTimes[it.id] ?: 0L) }
+        }
+        if (netsDirty) {
+            netsDirty = false
+            _networks.value = nets.values.map { net ->
+                NetworkStatus(
+                    id = net.id,
+                    name = net.config.name,
+                    state = net.state,
+                    nick = net.nick.ifEmpty { net.config.nick.ifEmpty { settings.nick } },
+                    lagMs = net.client?.lagMs ?: -1,
+                    away = net.away,
+                    retryAt = net.retryAt,
+                    error = net.error,
+                    hasHistory = net.client?.let { it.has("draft/chathistory") || it.has("chathistory") } ?: false,
+                )
+            }
+        }
+    }
+
+    private val sortTimes = HashMap<BufferId, Long>()
+
+    private fun muted(b: Buf): Boolean = b.id.toString() in settings.muted
+
+    private fun connected(net: Net): Boolean = net.state == ConnState.CONNECTED
+
+    private fun summary(b: Buf): ChatSummary {
+        val p = b.preview
+        return ChatSummary(
+            id = b.id,
+            title = b.title,
+            kind = b.kind,
+            networkName = b.net.config.name,
+            unread = b.unread,
+            mentions = b.mentions,
+            lastText = p?.text ?: "",
+            lastNick = p?.nick ?: "",
+            lastKind = p?.kind,
+            lastSelf = p?.self ?: false,
+            lastTime = b.lastTime,
+            joined = b.kind != BufferKind.CHANNEL || b.joined || b.joining || !connected(b.net),
+            muted = muted(b),
+            users = b.users.size,
+        )
+    }
+
+    private fun publish(b: Buf) {
+        if (b.usersDirty) {
+            b.usersDirty = false
+            val order = b.net.prefix.chars
+            b.usersSnapshot = b.users.values
+                .sortedWith(compareBy<User>({ rank(order, it.prefix) }, { it.nick.lowercase() }))
+                .map { ChannelUser(it.nick, it.prefix, it.away) }
+        }
+        drafts[b.id] = b.draft
+        b.flow.value = BufferState(
+            id = b.id,
+            title = b.title,
+            kind = b.kind,
+            networkName = b.net.config.name,
+            lines = ArrayList(b.lines),
+            users = b.usersSnapshot,
+            topic = b.topic,
+            joined = b.kind != BufferKind.CHANNEL || b.joined || b.joining,
+            myPrefix = b.users[Irc.lower(b.net.nick)]?.prefix ?: "",
+            myNick = b.net.nick,
+            modes = HashMap(b.modes),
+            readMarker = b.readMarker,
+            connected = connected(b.net),
+            muted = muted(b),
+        )
+    }
+
+    private fun rank(order: String, prefix: String): Int {
+        if (prefix.isEmpty()) return order.length
+        val i = order.indexOf(prefix[0])
+        return if (i < 0) order.length else i
+    }
+
+    private fun find(id: BufferId): Buf? = nets[id.network]?.buffers?.get(id.key)
+
+    private fun leave(id: BufferId) {
+        val b = find(id) ?: return
+        b.readMarker = b.lines.lastOrNull()?.id ?: (nextId - 1)
+        markRead(b)
+        touch(b)
+    }
+
+    private fun markRead(b: Buf) {
+        val last = b.lines.lastOrNull()?.time ?: return
+        if (last > b.lastRead) {
+            b.lastRead = last
+            stateChanged()
+        }
+    }
+
+    private fun addNet(config: NetworkConfig): Net {
+        val net = Net(config)
+        nets[config.id] = net
+        net.nick = config.nick.ifEmpty { settings.nick }
+        buf(net, config.name, BufferKind.STATUS)
+        for (entry in config.autojoin) buf(net, entry.substringBefore(' '), BufferKind.CHANNEL)
+        for (q in saved.queries[config.id] ?: emptyList()) buf(net, q, BufferKind.QUERY)
+        netsDirty = true
+        chatsDirty = true
+        return net
+    }
+
+    private fun buf(net: Net, name: String, kind: BufferKind): Buf {
+        val key = if (kind == BufferKind.STATUS) BufferId.STATUS else Irc.lower(name)
+        net.buffers[key]?.let { return it }
+        val b = Buf(net, BufferId(net.id, key), name, kind, clock())
+        b.flow = flows.getOrPut(b.id) { MutableStateFlow(null) }
+        if (kind != BufferKind.STATUS) {
+            load(b)
+            if (b.lastRead == 0L) {
+                // Chat nuevo: lo que llegue a partir de ahora cuenta como no leído hasta que se abra;
+                // el historial anterior que mande el servidor es solo contexto.
+                b.lastRead = b.lines.lastOrNull()?.time ?: (clock() - 1)
+                stateChanged()
+            }
+        }
+        net.buffers[key] = b
+        sortTimes[b.id] = if (b.lastTime > 0) 0L else b.created
+        touch(b)
+        chatsDirty = true
+        return b
+    }
+
+    private fun load(b: Buf) {
+        val lastRead = saved.lastRead[b.id.toString()] ?: 0L
+        b.lastRead = lastRead
+        var marker = nextId - 1
+        for (raw in storage.readLines(b.id, LOAD_LINES)) {
+            val s = runCatching { json.decodeFromString(StoredLine.serializer(), raw) }.getOrNull() ?: continue
+            val kind = runCatching { LineKind.valueOf(s.k) }.getOrDefault(LineKind.INFO)
+            val line = ChatLine(id = nextId++, time = s.t, kind = kind, text = s.x, nick = s.n, prefix = s.p, self = s.s, highlight = s.h, msgid = s.m)
+            b.lines.add(line)
+            if (s.m.isNotEmpty()) b.msgids.add(s.m)
+            if (kind.isMessage || kind == LineKind.KICK) b.preview = line
+            if (kind.isMessage) b.lastTime = maxOf(b.lastTime, s.t)
+            if (lastRead == 0L || s.t <= lastRead) marker = line.id
+            else if (kind.isMessage && !s.s) {
+                b.unread++
+                if (s.h) b.mentions++
+            }
+        }
+        b.readMarker = if (b.unread > 0) marker else (nextId - 1)
+    }
+
+    private fun query(net: Net, nick: String): Buf {
+        val existing = net.buffers[Irc.lower(nick)]
+        if (existing != null) return existing
+        val b = buf(net, nick, BufferKind.QUERY)
+        stateChanged()
+        return b
+    }
+
+    private fun closeBuf(b: Buf, reason: String = "") {
+        val net = b.net
+        if (b.kind == BufferKind.CHANNEL) {
+            if (b.joined || b.joining) net.client?.send(Irc.format("PART", if (reason.isBlank()) listOf(b.title) else listOf(b.title, reason)))
+            setAutojoin(net, b.title, null)
+        }
+        net.buffers.remove(b.id.key)
+        dirty.remove(b)
+        b.flow.value = null
+        pendingLines.remove(b.id)
+        drafts.remove(b.id)
+        sortTimes.remove(b.id)
+        if (activeId == b.id) activeId = null
+        onDisk { storage.deleteLines(b.id) }
+        stateChanged()
+        chatsDirty = true
+        _events.tryEmit(EngineEvent.Read(b.id))
+    }
+
+    /** Guarda (o quita, con [entry] nulo) un canal de la lista de canales en los que se entra al conectar. */
+    private fun setAutojoin(net: Net, channel: String, entry: String?) {
+        val key = Irc.lower(channel)
+        val current = net.config.autojoin
+        val without = current.filter { Irc.lower(it.substringBefore(' ')) != key }
+        val next = if (entry == null) without else if (without.size == current.size) current + entry else current.map { if (Irc.lower(it.substringBefore(' ')) == key) entry else it }
+        if (next == current) return
+        net.config = net.config.copy(autojoin = next)
+        val cfg = _config.value
+        setConfig(cfg.copy(networks = cfg.networks.map { if (it.id == net.id) net.config else it }))
+    }
+
+    private fun isChannelName(net: Net, name: String): Boolean = net.client?.isChannel(name) ?: (name.startsWith("#") || name.startsWith("&"))
+
+    // ───────────────────────── Líneas ─────────────────────────
+
+    private fun add(
+        b: Buf,
+        kind: LineKind,
+        text: String,
+        nick: String = "",
+        prefix: String = "",
+        self: Boolean = false,
+        highlight: Boolean = false,
+        time: Long = clock(),
+        history: Boolean = false,
+        msgid: String = "",
+        noise: Boolean = false,
+        talker: Boolean = false,
+        detail: String = "",
+        store: Boolean = true,
+    ): ChatLine? {
+        if (msgid.isNotEmpty() && !b.msgids.add(msgid)) return null
+        if (history && msgid.isEmpty() && b.lines.any { it.nick == nick && it.text == text && kotlin.math.abs(it.time - time) < 2000 }) return null
+        val line = ChatLine(nextId++, time, kind, text, nick, prefix, self, highlight, history, msgid, noise, talker, detail)
+        val last = b.lines.lastOrNull()
+        if (history && last != null && time < last.time) {
+            var i = b.lines.size
+            while (i > 0 && b.lines[i - 1].time > time) i--
+            b.lines.add(i, line)
+        } else {
+            b.lines.add(line)
+        }
+        if (b.lines.size > MAX_LINES) b.lines.subList(0, b.lines.size - KEEP_LINES).clear()
+        val newest = b.lines.last() === line
+        if (kind.isMessage || kind == LineKind.KICK) {
+            if (newest || b.preview == null || time >= (b.preview?.time ?: 0)) b.preview = line
+            if (kind.isMessage && time > b.lastTime) {
+                b.lastTime = time
+                sortTimes[b.id] = 0L
+            }
+            chatsDirty = true
+        }
+        val fresh = !history || time > b.lastRead
+        if (kind.isMessage && !self && fresh && b.kind != BufferKind.STATUS) {
+            if (activeId == b.id) {
+                markRead(b)
+            } else {
+                b.unread++
+                if (highlight) b.mentions++
+                if (time <= b.lastRead) {
+                    b.lastRead = time - 1
+                    stateChanged()
+                }
+                chatsDirty = true
+            }
+        }
+        if (store) persist(b, line)
+        touch(b)
+        return line
+    }
+
+    private fun info(b: Buf, text: String) = add(b, LineKind.INFO, text)
+
+    private fun error(b: Buf, text: String) = add(b, LineKind.ERROR, text)
+
+    private fun console(net: Net, text: String, kind: LineKind = LineKind.SERVER, time: Long = clock()) {
+        val b = net.buffers[BufferId.STATUS] ?: return
+        add(b, kind, text, time = time)
+        if (b.lines.size > CONSOLE_LINES) b.lines.subList(0, b.lines.size - CONSOLE_LINES + 100).clear()
+    }
+
+    private fun active(net: Net): Buf? = activeId?.takeIf { it.network == net.id }?.let { net.buffers[it.key] }
+
+    /** Dónde enseñar algo que no pertenece a ningún chat concreto: el que se está viendo, o la consola. */
+    private fun here(net: Net): Buf = active(net) ?: net.buffers.getValue(BufferId.STATUS)
+
+    // ───────────────────────── Conexiones ─────────────────────────
+
+    private fun connectNet(net: Net, resetBackoff: Boolean = true) {
+        net.wanted = true
+        if (resetBackoff) net.attempts = 0
+        net.retryJob?.cancel()
+        net.retryJob = null
+        net.retryAt = 0
+        if (net.client != null) return
+        val nick = net.config.nick.ifEmpty { settings.nick }.ifEmpty { "Onda" + Random.nextInt(1000, 9999) }
+        net.nick = nick
+        net.state = ConnState.CONNECTING
+        val client = IrcClient(net.config, nick, settings.username, settings.realname, transports, scope, io, Link(net))
+        net.client = client
+        console(net, "Conectando a ${net.config.host}…")
+        client.start()
+        netsDirty = true
+        for (b in net.buffers.values) touch(b)
+    }
+
+    private fun scheduleRetry(net: Net) {
+        net.retryJob?.cancel()
+        net.retryJob = null
+        if (!online) {
+            net.retryAt = 0
+            net.error = WAITING_NETWORK
+            return
+        }
+        val wait = retryDelays[minOf(net.attempts, retryDelays.size - 1)]
+        net.attempts++
+        net.retryAt = clock() + wait
+        net.retryJob = scope.launch {
+            delay(wait)
+            net.retryJob = null
+            net.retryAt = 0
+            if (net.wanted && net.client == null && nets[net.id] === net) connectNet(net, resetBackoff = false)
+            flush()
+        }
+    }
+
+    private inner class Link(private val net: Net) : IrcClient.Listener {
+        override fun onRegistered(client: IrcClient) {
+            if (net.client !== client) return
+            net.state = ConnState.CONNECTED
+            net.nick = client.nick
+            net.error = ""
+            net.attempts = 0
+            console(net, "Conectado a ${net.config.name} como ${client.nick}.")
+            if (client.saslFailed) {
+                val text = "No se ha podido iniciar sesión con la cuenta «${net.config.saslAccount}». Revisa el nombre y la contraseña en los datos de la red."
+                console(net, text, LineKind.ERROR)
+                _events.tryEmit(EngineEvent.Message(text))
+            }
+            netsDirty = true
+            chatsDirty = true
+            for (b in net.buffers.values) touch(b)
+        }
+
+        override fun onReady(client: IrcClient) {
+            if (net.client !== client) return
+            readSupport(net, client)
+            val entries = net.config.autojoin
+            var i = 0
+            while (i < entries.size) {
+                val group = entries.subList(i, minOf(entries.size, i + 8))
+                val names = group.joinToString(",") { it.substringBefore(' ') }
+                val keys = group.map { it.substringAfter(' ', "") }
+                client.send(if (keys.any { it.isNotEmpty() }) "JOIN $names ${keys.joinToString(",") { it.ifEmpty { "x" } }}" else "JOIN $names")
+                for (e in group) net.buffers[Irc.lower(e.substringBefore(' '))]?.let {
+                    it.joining = true
+                    touch(it)
+                }
+                i += 8
+            }
+            if (hasHistory(client)) {
+                for (b in net.buffers.values) if (b.kind == BufferKind.QUERY) askHistory(client, b)
+            }
+        }
+
+        override fun onMessage(client: IrcClient, msg: IrcMessage) {
+            if (net.client !== client) return
+            try {
+                incoming(net, client, msg)
+            } catch (e: Exception) {
+                onError(e)
+            }
+        }
+
+        override fun onBatch(client: IrcClient) = flush()
+
+        override fun onClosed(client: IrcClient, reason: String, error: Boolean) {
+            if (net.client !== client) return
+            net.client = null
+            net.state = ConnState.DISCONNECTED
+            net.batches.clear()
+            net.away = false
+            if (net.list != null) {
+                net.list = null
+                net.listJob?.cancel()
+                setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = false, error = "Se ha cortado la conexión."))
+            }
+            for (b in net.buffers.values) {
+                if (b.kind == BufferKind.CHANNEL) {
+                    b.joined = false
+                    b.joining = false
+                    b.names = null
+                    if (b.users.isNotEmpty()) {
+                        b.users.clear()
+                        b.usersDirty = true
+                    }
+                }
+                if (b.pending.isNotEmpty()) {
+                    b.pending.clear()
+                    error(b, "Se cortó la conexión: puede que tu último mensaje no haya llegado.")
+                }
+                touch(b)
+            }
+            if (reason.isNotEmpty()) console(net, reason, if (error) LineKind.ERROR else LineKind.SERVER)
+            if (net.wanted && nets[net.id] === net) {
+                net.error = if (error) reason else ""
+                scheduleRetry(net)
+            } else {
+                net.error = ""
+            }
+            netsDirty = true
+            chatsDirty = true
+        }
+    }
+
+    private fun readSupport(net: Net, client: IrcClient) {
+        net.prefix = PrefixInfo.parse(client.isupport["PREFIX"])
+        net.groups = ModeGroups.parse(client.isupport["CHANMODES"])
+    }
+
+    private fun hasHistory(client: IrcClient): Boolean = client.has("draft/chathistory") || client.has("chathistory")
+
+    private fun askHistory(client: IrcClient, b: Buf) {
+        val last = b.lines.lastOrNull { it.kind.isMessage }?.time
+        client.send(if (last == null) "CHATHISTORY LATEST ${b.title} * $HISTORY_FIRST" else "CHATHISTORY LATEST ${b.title} timestamp=${Text.iso(last + 1)} $HISTORY_CATCHUP")
+    }
+
+    private fun joinChannel(net: Net, channel: String, key: String, open: Boolean) {
+        val name = channel.trim().let { if (isChannelName(net, it)) it else "#$it" }
+        if (name.length < 2 || name.contains(' ') || name.contains(',')) return
+        val b = buf(net, name, BufferKind.CHANNEL)
+        setAutojoin(net, name, if (key.isEmpty()) name else "$name $key")
+        val c = net.client
+        if (c != null && c.registered) {
+            if (!b.joined) {
+                b.joining = true
+                c.send(Irc.format("JOIN", if (key.isEmpty()) listOf(name) else listOf(name, key)))
+            }
+        } else if (!net.wanted) {
+            connectNet(net)
+        }
+        touch(b)
+        if (open) _events.tryEmit(EngineEvent.OpenChat(b.id))
+    }
+
+    private fun mode(b: Buf, change: String, params: List<String>) {
+        val c = b.net.client ?: return
+        for (line in Modes.modeLines(b.title, change, params, Modes.modesPerLine(c.isupport))) c.send(line)
+    }
+
+    private fun askWhois(net: Net, nick: String) {
+        val c = net.client
+        if (c == null || !c.registered) {
+            _whois.value = WhoisInfo(nick, loading = false, found = false)
+            return
+        }
+        _whois.value = WhoisInfo(nick, loading = true)
+        c.send("WHOIS $nick $nick")
+        net.whoisJob?.cancel()
+        net.whoisJob = scope.launch {
+            delay(WHOIS_TIMEOUT)
+            val w = _whois.value
+            if (w != null && w.loading && Nicks.same(w.nick, nick)) _whois.value = w.copy(loading = false, found = w.user.isNotEmpty())
+        }
+    }
+
+    private fun askList(net: Net) {
+        val c = net.client
+        if (c == null || !c.registered) {
+            setList(net, ChannelListState(error = "No hay conexión con ${net.config.name}."))
+            return
+        }
+        if (net.list != null) return
+        net.list = ArrayList()
+        setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = true, received = 0, error = ""))
+        c.send("LIST")
+        net.listJob?.cancel()
+        net.listJob = scope.launch {
+            var seen = -1
+            while (net.list != null) {
+                delay(LIST_TIMEOUT)
+                val got = net.list?.size ?: break
+                if (got == seen) {
+                    net.list = null
+                    setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = false, error = "El servidor no ha enviado la lista de canales."))
+                    break
+                }
+                seen = got
+            }
+        }
+    }
+
+    private fun setList(net: Net, state: ChannelListState) {
+        _lists.value = _lists.value + (net.id to state)
+    }
+
+    private fun ignored(nick: String, userhost: String): Boolean {
+        val list = settings.ignore
+        if (list.isEmpty()) return false
+        val full = "$nick!$userhost"
+        return list.any { if (Modes.isMask(it)) Text.glob(it, full) else Nicks.same(it, nick) }
+    }
+
+    private fun me(net: Net, nick: String): Boolean = Irc.lower(nick) == Irc.lower(net.nick)
+
+    private fun chan(net: Net, name: String): Buf? = net.buffers[Irc.lower(name)]?.takeIf { it.kind == BufferKind.CHANNEL }
+
+    private fun talker(b: Buf, nick: String, time: Long): Boolean {
+        val t = b.talkers[Irc.lower(nick)] ?: return false
+        return time - t <= TALKER_WINDOW
+    }
+
+    private fun sortPrefix(net: Net, prefix: String): String {
+        val order = net.prefix.chars
+        return prefix.toSet().sortedBy { val i = order.indexOf(it); if (i < 0) 99 else i }.joinToString("")
+    }
+
+    // ───────────────────────── Lo que llega del servidor ─────────────────────────
+
+    private fun incoming(net: Net, client: IrcClient, msg: IrcMessage) {
+        val time = Text.serverTime(msg.tags["time"]) ?: clock()
+        when (msg.command) {
+            "PRIVMSG", "NOTICE" -> onText(net, client, msg, time)
+            "JOIN" -> onJoin(net, client, msg, time)
+            "PART" -> onPart(net, msg, time)
+            "QUIT" -> onQuit(net, msg, time)
+            "KICK" -> onKick(net, msg, time)
+            "NICK" -> onNick(net, msg, time)
+            "MODE" -> onMode(net, client, msg, time)
+            "TOPIC" -> chan(net, msg.param(0))?.let { b ->
+                b.topic = msg.param(1)
+                val who = if (me(net, msg.nick)) "Has" else "${msg.nick} ha"
+                add(b, LineKind.TOPIC, if (b.topic.isEmpty()) "$who quitado el tema" else "$who cambiado el tema: ${b.topic}", nick = msg.nick, time = time)
+            }
+            "AWAY" -> {
+                val away = msg.params.isNotEmpty() && msg.last.isNotEmpty()
+                val key = Irc.lower(msg.nick)
+                for (b in net.buffers.values) {
+                    val u = b.users[key] ?: continue
+                    if (u.away != away) {
+                        u.away = away
+                        b.usersDirty = true
+                        touch(b)
+                    }
+                }
+            }
+            "CHGHOST" -> {
+                val key = Irc.lower(msg.nick)
+                for (b in net.buffers.values) b.users[key]?.host = "${msg.param(0)}@${msg.param(1)}"
+            }
+            "INVITE" -> {
+                val target = msg.param(0)
+                val channel = msg.param(1)
+                if (me(net, target)) {
+                    val text = "${msg.nick} te invita a entrar en $channel"
+                    info(here(net), text)
+                    _events.tryEmit(EngineEvent.Message(text))
+                } else {
+                    chan(net, channel)?.let { info(it, "${msg.nick} ha invitado a $target") }
+                }
+            }
+            "BATCH" -> {
+                val ref = msg.param(0)
+                if (ref.startsWith("+")) net.batches[ref.substring(1)] = msg.param(1) else if (ref.startsWith("-")) net.batches.remove(ref.substring(1))
+            }
+            "ERROR" -> console(net, msg.last, LineKind.ERROR, time)
+            "FAIL" -> console(net, msg.last, LineKind.ERROR, time)
+            "WARN", "NOTE" -> console(net, msg.last, time = time)
+            "ACCOUNT", "SETNAME", "TAGMSG", "PONG", "CAP", "AUTHENTICATE" -> Unit
+            else -> if (msg.command.length == 3 && msg.command.all { it.isDigit() }) onNumeric(net, client, msg, time) else console(net, msg.raw, time = time)
+        }
+    }
+
+    private fun onText(net: Net, client: IrcClient, msg: IrcMessage, time: Long) {
+        val notice = msg.command == "NOTICE"
+        var target = msg.param(0)
+        var text = msg.param(1)
+        val from = msg.nick
+        val userhost = if (msg.host.isNotEmpty()) "${msg.user}@${msg.host}" else ""
+        val self = me(net, from)
+        val history = msg.tags["batch"]?.let { net.batches[it] }?.contains("chathistory") ?: false
+        val fromServer = msg.host.isEmpty() && (from.isEmpty() || from.contains('.'))
+        if (target.length > 1 && target[0] in net.prefix.chars && client.isChannel(target.substring(1))) target = target.substring(1)
+        val toChannel = client.isChannel(target)
+        if (!self && !fromServer && ignored(from, userhost)) return
+
+        var kind = if (notice) LineKind.NOTICE else LineKind.MSG
+        if (text.length >= 2 && text[0] == '\u0001') {
+            val body = text.trim('\u0001')
+            val verb = body.substringBefore(' ').uppercase()
+            val rest = body.substringAfter(' ', "")
+            if (verb == "ACTION" && !notice) {
+                kind = LineKind.ACTION
+                text = rest
+            } else {
+                ctcp(net, client, from, verb, rest, notice, self || history)
+                return
+            }
+        }
+
+        val b: Buf = when {
+            toChannel -> chan(net, target) ?: run {
+                console(net, "[$target] $from: $text", time = time)
+                return
+            }
+            fromServer || !client.registered -> {
+                console(net, text, time = time)
+                return
+            }
+            self -> net.buffers[Irc.lower(target)] ?: if (notice) return else query(net, target)
+            notice -> net.buffers[Irc.lower(from)] ?: active(net) ?: run {
+                console(net, "$from: $text", time = time)
+                return
+            }
+            else -> query(net, from)
+        }
+        val msgid = msg.tags["msgid"] ?: ""
+        if (self && !history && matchEcho(b, kind, text, msgid, time)) return
+        if (b.kind == BufferKind.QUERY && !self && b.title != from && Irc.lower(b.title) == Irc.lower(from)) b.title = from
+        val user = if (toChannel) b.users[Irc.lower(from)] else null
+        if (user != null && userhost.isNotEmpty()) user.host = userhost
+        val fresh = !history || time > b.lastRead
+        val highlight = !self && !notice && (b.kind == BufferKind.QUERY || Text.mentions(text, net.nick))
+        if (toChannel && !history && !notice) b.talkers[Irc.lower(from)] = time
+        add(b, kind, text, nick = from, prefix = user?.prefix?.take(1) ?: "", self = self, highlight = highlight, time = time, history = history, msgid = msgid) ?: return
+        if (highlight && fresh && activeId != b.id && !muted(b)) {
+            val wanted = if (b.kind == BufferKind.QUERY) settings.notifyPrivates else settings.notifyMentions
+            if (wanted) {
+                val shown = Formatting.strip(text).let { if (kind == LineKind.ACTION) "$from $it" else it }
+                _events.tryEmit(EngineEvent.Notify(b.id, b.title, net.config.name, from, shown, b.kind == BufferKind.QUERY, time))
+            }
+        }
+    }
+
+    /** El servidor nos devuelve un mensaje nuestro: se casa con la línea que ya enseñamos al enviarlo. */
+    private fun matchEcho(b: Buf, kind: LineKind, text: String, msgid: String, time: Long): Boolean {
+        if (b.pending.isEmpty()) return false
+        var index = -1
+        for (id in b.pending) {
+            val i = b.lines.indexOfLast { it.id == id }
+            if (i >= 0 && b.lines[i].kind == kind && b.lines[i].text == text) {
+                index = i
+                b.pending.remove(id)
+                break
+            }
+        }
+        if (index < 0) {
+            val id = b.pending.removeAt(0)
+            index = b.lines.indexOfLast { it.id == id }
+            if (index < 0) return false
+        }
+        val line = b.lines[index].copy(kind = kind, text = text, msgid = msgid)
+        b.lines[index] = line
+        if (msgid.isNotEmpty()) b.msgids.add(msgid)
+        if (b.preview?.id == line.id) b.preview = line
+        persist(b, line.copy(time = time))
+        touch(b)
+        return true
+    }
+
+    private fun ctcp(net: Net, client: IrcClient, from: String, verb: String, rest: String, reply: Boolean, silent: Boolean) {
+        if (silent) return
+        if (reply) {
+            console(net, "Respuesta de $from a $verb: $rest")
+            return
+        }
+        console(net, "$from pregunta por $verb")
+        val now = clock()
+        while (net.ctcpTimes.isNotEmpty() && now - net.ctcpTimes.first() > 10_000) net.ctcpTimes.removeFirst()
+        if (net.ctcpTimes.size >= 3) return
+        val answer = when (verb) {
+            "VERSION" -> "VERSION $clientVersion"
+            "PING" -> "PING $rest"
+            "TIME" -> "TIME " + java.util.Date(now).toString()
+            else -> return
+        }
+        net.ctcpTimes.addLast(now)
+        client.send(Irc.format("NOTICE", listOf(from, "\u0001$answer\u0001")))
+    }
+
+    /** Cómo se presenta la app cuando alguien pregunta qué programa usas. */
+    @Volatile
+    var clientVersion: String = "Onda IRC (Android)"
+
+    private fun onJoin(net: Net, client: IrcClient, msg: IrcMessage, time: Long) {
+        val name = msg.param(0)
+        val nick = msg.nick
+        val userhost = "${msg.user}@${msg.host}"
+        if (me(net, nick)) {
+            val b = buf(net, name, BufferKind.CHANNEL)
+            b.title = name
+            b.joined = true
+            b.joining = false
+            b.names = null
+            b.users.clear()
+            b.users[Irc.lower(nick)] = User(nick, host = userhost)
+            b.usersDirty = true
+            if (net.config.autojoin.none { Irc.lower(it.substringBefore(' ')) == Irc.lower(name) }) setAutojoin(net, name, name)
+            client.send("MODE $name")
+            if (hasHistory(client)) askHistory(client, b)
+            add(b, LineKind.JOIN, "Has entrado en $name", nick = nick, self = true, time = time, noise = true)
+            chatsDirty = true
+            return
+        }
+        val b = chan(net, name) ?: return
+        b.users[Irc.lower(nick)] = User(nick, host = userhost)
+        b.usersDirty = true
+        add(b, LineKind.JOIN, "$nick ha entrado", nick = nick, time = time, noise = true, talker = talker(b, nick, time), detail = userhost)
+    }
+
+    private fun onPart(net: Net, msg: IrcMessage, time: Long) {
+        val b = chan(net, msg.param(0)) ?: return
+        val nick = msg.nick
+        val reason = msg.param(1)
+        if (me(net, nick)) {
+            b.joined = false
+            b.joining = false
+            b.users.clear()
+            b.usersDirty = true
+            add(b, LineKind.PART, "Has salido de ${b.title}", nick = nick, self = true, time = time)
+            chatsDirty = true
+            return
+        }
+        b.users.remove(Irc.lower(nick))
+        b.usersDirty = true
+        add(
+            b, LineKind.PART, "$nick ha salido" + (if (reason.isNotEmpty()) " ($reason)" else ""),
+            nick = nick, time = time, noise = true, talker = talker(b, nick, time), detail = "${msg.user}@${msg.host}",
+        )
+    }
+
+    private fun onQuit(net: Net, msg: IrcMessage, time: Long) {
+        val nick = msg.nick
+        if (me(net, nick)) return
+        val key = Irc.lower(nick)
+        val reason = msg.param(0).removePrefix("Quit: ").removePrefix("Quit:").trim()
+        val text = "$nick se ha desconectado" + (if (reason.isNotEmpty()) " ($reason)" else "")
+        for (b in net.buffers.values) {
+            if (b.kind == BufferKind.CHANNEL) {
+                if (b.users.remove(key) == null) continue
+                b.usersDirty = true
+                add(b, LineKind.QUIT, text, nick = nick, time = time, noise = true, talker = talker(b, nick, time), detail = "${msg.user}@${msg.host}")
+            } else if (b.kind == BufferKind.QUERY && b.id.key == key) {
+                add(b, LineKind.QUIT, "$nick se ha desconectado", nick = nick, time = time, store = false)
+            }
+        }
+    }
+
+    private fun onKick(net: Net, msg: IrcMessage, time: Long) {
+        val b = chan(net, msg.param(0)) ?: return
+        val target = msg.param(1)
+        val by = msg.nick
+        val reason = msg.param(2).takeIf { it.isNotEmpty() && it != target && it != by } ?: ""
+        val tail = if (reason.isNotEmpty()) " ($reason)" else ""
+        if (me(net, target)) {
+            b.joined = false
+            b.joining = false
+            b.users.clear()
+            b.usersDirty = true
+            val text = "$by te ha expulsado de ${b.title}$tail"
+            add(b, LineKind.KICK, text, nick = by, time = time)
+            if (activeId != b.id) _events.tryEmit(EngineEvent.Message(text))
+            chatsDirty = true
+        } else {
+            b.users.remove(Irc.lower(target))
+            b.usersDirty = true
+            add(b, LineKind.KICK, if (me(net, by)) "Has expulsado a $target$tail" else "$by ha expulsado a $target$tail", nick = by, time = time)
+        }
+    }
+
+    private fun onNick(net: Net, msg: IrcMessage, time: Long) {
+        val old = msg.nick
+        val new = msg.param(0)
+        if (new.isEmpty()) return
+        val oldKey = Irc.lower(old)
+        val newKey = Irc.lower(new)
+        val self = me(net, old)
+        if (self) {
+            net.nick = new
+            netsDirty = true
+        }
+        var shown = false
+        for (b in net.buffers.values.toList()) {
+            if (b.kind != BufferKind.CHANNEL) {
+                if (self) touch(b)
+                continue
+            }
+            val u = b.users.remove(oldKey) ?: continue
+            u.nick = new
+            b.users[newKey] = u
+            b.usersDirty = true
+            b.talkers.remove(oldKey)?.let { b.talkers[newKey] = it }
+            shown = true
+            if (self) add(b, LineKind.NICK, "Ahora tu apodo es $new", nick = new, self = true, time = time)
+            else add(b, LineKind.NICK, "$old ahora es $new", nick = new, time = time, noise = true, talker = talker(b, new, time))
+        }
+        if (self && !shown) console(net, "Ahora tu apodo es $new", time = time)
+        if (!self) renameQuery(net, old, new)
+    }
+
+    private fun renameQuery(net: Net, old: String, new: String) {
+        val oldKey = Irc.lower(old)
+        val newKey = Irc.lower(new)
+        val b = net.buffers[oldKey]?.takeIf { it.kind == BufferKind.QUERY } ?: return
+        if (oldKey == newKey) {
+            b.title = new
+            touch(b)
+            chatsDirty = true
+            return
+        }
+        if (net.buffers.containsKey(newKey)) {
+            add(b, LineKind.NICK, "$old ahora es $new", store = false)
+            return
+        }
+        val from = b.id
+        val to = BufferId(net.id, newKey)
+        net.buffers.remove(oldKey)
+        dirty.remove(b)
+        b.flow.value = null
+        b.id = to
+        b.title = new
+        b.flow = flows.getOrPut(to) { MutableStateFlow(null) }
+        net.buffers[newKey] = b
+        sortTimes[to] = sortTimes.remove(from) ?: 0L
+        drafts.remove(from)
+        val waiting = pendingLines.remove(from)
+        onDisk {
+            val lines = storage.readLines(from, LOAD_LINES) + (waiting ?: emptyList())
+            storage.appendLines(to, lines)
+            storage.deleteLines(from)
+        }
+        if (activeId == from) activeId = to
+        add(b, LineKind.NICK, "$old ahora es $new", store = false)
+        stateChanged()
+        chatsDirty = true
+        _events.tryEmit(EngineEvent.Renamed(from, to))
+    }
+
+    private fun onMode(net: Net, client: IrcClient, msg: IrcMessage, time: Long) {
+        val target = msg.param(0)
+        if (!client.isChannel(target)) return
+        val b = chan(net, target) ?: return
+        val modes = msg.param(1)
+        val args = msg.params.drop(2)
+        for (ch in Modes.parseChanges(modes, args, net.groups, net.prefix.modes)) {
+            val rank = net.prefix.modes.indexOf(ch.mode)
+            val arg = ch.arg
+            if (rank >= 0 && arg != null) {
+                val u = b.users[Irc.lower(arg)] ?: continue
+                val symbol = net.prefix.chars.getOrNull(rank) ?: continue
+                u.prefix = if (ch.add) sortPrefix(net, u.prefix + symbol) else u.prefix.replace(symbol.toString(), "")
+                b.usersDirty = true
+            } else if (ch.mode !in net.groups.list) {
+                if (ch.add) b.modes[ch.mode] = arg ?: "" else b.modes.remove(ch.mode)
+            }
+        }
+        val setter = msg.nick.ifEmpty { msg.prefix }
+        add(b, LineKind.MODE, Modes.describe(setter, modes, args, { me(net, it) }, net.groups, net.prefix.modes), nick = setter, time = time)
+    }
+
+    private fun onNumeric(net: Net, client: IrcClient, msg: IrcMessage, time: Long) {
+        val p = msg.params
+        when (msg.command) {
+            "005" -> {
+                readSupport(net, client)
+                console(net, p.drop(1).joinToString(" "), time = time)
+            }
+            "301" -> {
+                val nick = msg.param(1)
+                val w = _whois.value
+                if (w != null && w.loading && Nicks.same(w.nick, nick)) {
+                    _whois.value = w.copy(away = msg.last)
+                } else {
+                    val b = net.buffers[Irc.lower(nick)]
+                    if (b != null && b.lastAway != msg.last) {
+                        b.lastAway = msg.last
+                        add(b, LineKind.INFO, "$nick está ausente: ${msg.last}", time = time, store = false)
+                    }
+                }
+            }
+            "305" -> {
+                net.away = false
+                netsDirty = true
+            }
+            "306" -> {
+                net.away = true
+                netsDirty = true
+            }
+            "311", "312", "313", "317", "318", "319", "330", "671", "276", "307", "320", "335", "338", "378", "379" -> onWhois(net, msg)
+            "321" -> Unit
+            "322" -> net.list?.let { list ->
+                val name = msg.param(1)
+                if (name.isNotEmpty() && name != "*") list.add(ChannelListEntry(name, msg.param(2).toIntOrNull() ?: 0, msg.param(3).replace(LIST_MODES, "")))
+                if (list.size % 250 == 0) setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = true, received = list.size))
+            }
+            "323" -> net.list?.let { list ->
+                net.list = null
+                net.listJob?.cancel()
+                val sorted = list.sortedWith(compareByDescending<ChannelListEntry> { it.users }.thenBy { it.name.lowercase() })
+                setList(net, ChannelListState(loading = false, received = list.size, channels = if (sorted.size > MAX_LIST) sorted.subList(0, MAX_LIST).toList() else sorted, at = clock()))
+            }
+            "324" -> chan(net, msg.param(1))?.let { b ->
+                b.modes.clear()
+                for (ch in Modes.parseChanges(msg.param(2), p.drop(3), net.groups, net.prefix.modes)) if (ch.add) b.modes[ch.mode] = ch.arg ?: ""
+                touch(b)
+            }
+            "329", "333", "366", "315", "903" -> if (msg.command == "366") {
+                val b = chan(net, msg.param(1))
+                val names = b?.names
+                if (b != null && names != null) {
+                    b.names = null
+                    b.users.clear()
+                    b.users.putAll(names)
+                    b.usersDirty = true
+                    touch(b)
+                    chatsDirty = true
+                }
+            }
+            "331" -> chan(net, msg.param(1))?.let {
+                it.topic = ""
+                touch(it)
+            }
+            "332" -> chan(net, msg.param(1))?.let {
+                if (it.topic != msg.param(2)) {
+                    it.topic = msg.param(2)
+                    touch(it)
+                }
+            }
+            "341" -> info(here(net), "Has invitado a ${msg.param(1)} a ${msg.param(2)}")
+            "353" -> {
+                val b = chan(net, msg.param(2)) ?: return
+                val names = b.names ?: HashMap<String, User>().also { b.names = it }
+                val marks = net.prefix.chars
+                for (entry in msg.last.split(' ')) {
+                    if (entry.isEmpty()) continue
+                    var i = 0
+                    while (i < entry.length && entry[i] in marks) i++
+                    val rest = entry.substring(i)
+                    val nick = rest.substringBefore('!')
+                    if (nick.isEmpty()) continue
+                    val old = b.users[Irc.lower(nick)]
+                    names[Irc.lower(nick)] = User(nick, sortPrefix(net, entry.substring(0, i)), old?.away ?: false, rest.substringAfter('!', "").ifEmpty { old?.host ?: "" })
+                }
+            }
+            "401", "402" -> {
+                val nick = msg.param(1)
+                val w = _whois.value
+                if (w != null && w.loading && Nicks.same(w.nick, nick)) {
+                    net.whoisJob?.cancel()
+                    _whois.value = w.copy(loading = false, found = false)
+                } else {
+                    val b = net.buffers[Irc.lower(nick)] ?: here(net)
+                    add(b, LineKind.ERROR, Numerics.error(msg.command, p)?.first ?: "$nick no está conectado ahora mismo.", time = time, store = false)
+                }
+            }
+            "900" -> console(net, "Has iniciado sesión como ${msg.param(2)}.", time = time)
+            "902", "904", "905", "906", "908" -> console(net, msg.last, LineKind.ERROR, time)
+            else -> {
+                val code = msg.command.toIntOrNull() ?: 0
+                val view = Numerics.describe(msg, zone)
+                if (view == null) {
+                    val text = p.drop(1).joinToString(" ")
+                    if (code in 400..599) add(here(net), LineKind.ERROR, text, time = time, store = false) else console(net, text, time = time)
+                    return
+                }
+                val named = net.buffers[Irc.lower(if (view.channel.isNotEmpty()) view.channel else msg.param(1))]?.takeIf { it.kind != BufferKind.STATUS }
+                val target = when {
+                    view.error && named != null -> named
+                    view.where == NumericView.Where.STATUS -> net.buffers.getValue(BufferId.STATUS)
+                    view.where == NumericView.Where.CHANNEL -> named ?: here(net)
+                    else -> here(net)
+                }
+                add(target, if (view.error) LineKind.ERROR else LineKind.INFO, view.text, time = time, store = false)
+                if (view.error && named != null && named.joining) {
+                    named.joining = false
+                    touch(named)
+                    chatsDirty = true
+                }
+                if (view.error && msg.command == "433") _events.tryEmit(EngineEvent.Message(view.text))
+            }
+        }
+    }
+
+    private fun onWhois(net: Net, msg: IrcMessage) {
+        val nick = msg.param(1)
+        val w = _whois.value
+        if (w == null || !Nicks.same(w.nick, nick)) {
+            Numerics.describe(msg, zone)?.let { console(net, it.text) }
+            return
+        }
+        _whois.value = when (msg.command) {
+            "311" -> w.copy(nick = nick, user = msg.param(2), host = msg.param(3), realname = msg.last, found = true)
+            "312" -> w.copy(server = msg.param(2))
+            "313" -> w.copy(oper = true)
+            "317" -> w.copy(idleSeconds = msg.param(2).toLongOrNull() ?: -1, signon = (msg.param(3).toLongOrNull() ?: 0) * 1000)
+            "319" -> w.copy(channels = w.channels + msg.last.trim().split(' ').filter { it.isNotEmpty() })
+            "330" -> w.copy(account = msg.param(2))
+            "671" -> w.copy(secure = true)
+            "318" -> {
+                net.whoisJob?.cancel()
+                w.copy(loading = false, found = w.user.isNotEmpty())
+            }
+            else -> w
+        }
+    }
+
+    // ───────────────────────── Lo que escribe el usuario ─────────────────────────
+
+    private fun say(b: Buf, text: String, action: Boolean = false) {
+        val net = b.net
+        val c = net.client
+        if (c == null || !c.registered) {
+            error(b, "No hay conexión con ${net.config.name}: no se ha enviado.")
+            return
+        }
+        if (b.kind == BufferKind.STATUS) {
+            c.send(text)
+            add(b, LineKind.SERVER, "→ $text")
+            return
+        }
+        val echo = c.has("echo-message")
+        val mine = if (b.kind == BufferKind.CHANNEL) b.users[Irc.lower(net.nick)]?.prefix?.take(1) ?: "" else ""
+        for (part in Text.split(text, maxOf(100, 400 - Text.bytes(b.title)))) {
+            c.send(Irc.format("PRIVMSG", listOf(b.title, if (action) "\u0001ACTION $part\u0001" else part)))
+            val line = add(b, if (action) LineKind.ACTION else LineKind.MSG, part, nick = net.nick, prefix = mine, self = true, store = !echo) ?: continue
+            if (echo) b.pending.add(line.id)
+            if (b.kind == BufferKind.CHANNEL) b.talkers[Irc.lower(net.nick)] = line.time
+        }
+        if (c.silence() > 30_000) c.nudge(15_000)
+    }
+
+    private fun command(b: Buf, input: String) {
+        val net = b.net
+        val name = input.substringBefore(' ').lowercase()
+        val args = input.substringAfter(' ', "").trim()
+        val words = if (args.isEmpty()) emptyList() else args.split(SPACES)
+        val rest = if (words.size > 1) args.substring(words[0].length).trim() else ""
+        val inChannel = b.kind == BufferKind.CHANNEL
+        val c = net.client?.takeIf { it.registered }
+
+        fun usage(text: String) {
+            error(b, "Así se usa: $text")
+        }
+
+        fun server(line: String) {
+            if (c == null) error(b, "No hay conexión con ${net.config.name}.") else c.send(line)
+        }
+
+        fun onlyChannel(): Boolean {
+            if (!inChannel) error(b, "Eso solo se puede hacer dentro de un canal.")
+            return inChannel
+        }
+
+        when (name) {
+            "me" -> if (args.isEmpty()) usage("/me texto") else say(b, args, action = true)
+            "say" -> if (args.isNotEmpty()) say(b, args)
+            "join", "j" -> if (words.isEmpty()) usage("/join #canal") else joinChannel(net, words[0], words.getOrElse(1) { "" }, open = true)
+            "part", "leave", "close" -> {
+                val first = words.firstOrNull()
+                if (first != null && isChannelName(net, first)) chan(net, first)?.let { closeBuf(it, rest) }
+                else if (b.kind != BufferKind.STATUS) closeBuf(b, args)
+            }
+            "msg", "m" -> if (words.size < 2) usage("/msg apodo texto") else {
+                val target = if (isChannelName(net, words[0])) chan(net, words[0]) else query(net, words[0])
+                if (target != null) say(target, rest) else server(Irc.format("PRIVMSG", listOf(words[0], rest)))
+            }
+            "query", "q" -> if (words.isEmpty()) usage("/query apodo") else {
+                val target = query(net, words[0])
+                if (rest.isNotEmpty()) say(target, rest)
+                _events.tryEmit(EngineEvent.OpenChat(target.id))
+            }
+            "notice" -> if (words.size < 2) usage("/notice apodo texto") else {
+                server(Irc.format("NOTICE", listOf(words[0], rest)))
+                if (c != null) add(b, LineKind.NOTICE, rest, nick = net.nick, self = true, store = false)
+            }
+            "nick" -> if (words.isEmpty()) usage("/nick apodo") else server(Irc.format("NICK", listOf(words[0])))
+            "away" -> server(Irc.format("AWAY", listOf(args.ifEmpty { settings.awayMessage.ifBlank { "Ausente" } })))
+            "back" -> server("AWAY")
+            "whois", "w" -> {
+                val nick = words.firstOrNull() ?: b.title.takeIf { b.kind == BufferKind.QUERY }
+                if (nick == null) usage("/whois apodo") else {
+                    askWhois(net, nick)
+                    _events.tryEmit(EngineEvent.ShowWhois(net.id, nick))
+                }
+            }
+            "topic" -> if (onlyChannel()) server(if (args.isEmpty()) "TOPIC ${b.title}" else Irc.format("TOPIC", listOf(b.title, args)))
+            "op", "deop", "voice", "devoice" -> if (onlyChannel()) {
+                if (words.isEmpty()) usage("/$name apodo")
+                else mode(b, when (name) { "op" -> "+o"; "deop" -> "-o"; "voice" -> "+v"; else -> "-v" }, words)
+            }
+            "kick" -> if (onlyChannel()) {
+                if (words.isEmpty()) usage("/kick apodo [motivo]") else server(Irc.format("KICK", if (rest.isEmpty()) listOf(b.title, words[0]) else listOf(b.title, words[0], rest)))
+            }
+            "ban" -> if (onlyChannel()) {
+                if (words.isEmpty()) server("MODE ${b.title} +b")
+                else mode(b, "+b", listOf(if (Modes.isMask(words[0])) words[0] else Modes.banMask(words[0], b.users[Irc.lower(words[0])]?.host?.ifEmpty { null })))
+            }
+            "unban" -> if (onlyChannel()) {
+                if (words.isEmpty()) usage("/unban máscara")
+                else mode(b, "-b", listOf(if (Modes.isMask(words[0])) words[0] else Modes.banMask(words[0], b.users[Irc.lower(words[0])]?.host?.ifEmpty { null })))
+            }
+            "kickban", "kb" -> if (onlyChannel()) {
+                if (words.isEmpty()) usage("/kickban apodo [motivo]") else {
+                    mode(b, "+b", listOf(Modes.banMask(words[0], b.users[Irc.lower(words[0])]?.host?.ifEmpty { null })))
+                    server(Irc.format("KICK", if (rest.isEmpty()) listOf(b.title, words[0]) else listOf(b.title, words[0], rest)))
+                }
+            }
+            "invite" -> if (words.isEmpty()) usage("/invite apodo [#canal]") else {
+                val channel = words.getOrNull(1) ?: b.title.takeIf { inChannel }
+                if (channel == null) usage("/invite apodo #canal") else server("INVITE ${words[0]} $channel")
+            }
+            "ignore" -> if (words.isEmpty()) {
+                info(b, if (settings.ignore.isEmpty()) "No ignoras a nadie." else "Ignoras a: " + settings.ignore.joinToString(", "))
+            } else {
+                setIgnored(words[0], true)
+                info(b, "Ya no verás los mensajes de ${words[0]}.")
+            }
+            "unignore" -> if (words.isEmpty()) usage("/unignore apodo") else {
+                setIgnored(words[0], false)
+                info(b, "Vuelves a ver los mensajes de ${words[0]}.")
+            }
+            "mode" -> if (words.isEmpty()) {
+                if (inChannel) server("MODE ${b.title}") else usage("/mode #canal +modos")
+            } else if (inChannel && (words[0].startsWith("+") || words[0].startsWith("-"))) {
+                server("MODE ${b.title} $args")
+            } else {
+                server("MODE $args")
+            }
+            "list" -> {
+                askList(net)
+                info(b, "Pidiendo la lista de canales: la verás en «Explorar».")
+            }
+            "quit", "disconnect" -> {
+                net.wanted = false
+                net.retryJob?.cancel()
+                net.retryJob = null
+                net.retryAt = 0
+                net.client?.quit(args.ifEmpty { settings.quitMessage })
+                netsDirty = true
+            }
+            "raw", "quote" -> if (args.isEmpty()) usage("/raw ORDEN parámetros") else server(args)
+            else -> server(if (args.isEmpty()) name.uppercase() else "${name.uppercase()} $args")
+        }
+    }
+
+    companion object {
+        internal const val CONFIG = "config.json"
+        internal const val STATE = "estado.json"
+        const val TALKER_WINDOW = 10 * 60_000L
+        const val MAX_LINES = 1500
+        const val KEEP_LINES = 1200
+        const val CONSOLE_LINES = 500
+        const val LOAD_LINES = 300
+        const val MAX_LIST = 5000
+        const val HISTORY_FIRST = 50
+        const val HISTORY_CATCHUP = 200
+        const val TICK = 30_000L
+        const val STATE_DELAY = 2_000L
+        const val LINES_DELAY = 1_000L
+        const val WHOIS_TIMEOUT = 10_000L
+        const val LIST_TIMEOUT = 20_000L
+        const val NUDGE_GRACE = 8_000L
+        const val WAITING_NETWORK = "Esperando a que vuelva la conexión a internet."
+
+        /** Esperas entre reintentos de conexión (ms): rápido al principio, cada cinco minutos como mucho. */
+        val RETRY_DELAYS = longArrayOf(2_000, 5_000, 10_000, 20_000, 40_000, 80_000, 120_000, 180_000, 300_000)
+        private val SPACES = Regex("\\s+")
+        private val LIST_MODES = Regex("^\\[\\+[^\\]]*] ?")
+    }
+}

@@ -1,0 +1,426 @@
+package es.rogertp.onda.core.engine
+
+import es.rogertp.onda.core.model.AppConfig
+import es.rogertp.onda.core.model.BufferId
+import es.rogertp.onda.core.model.BufferKind
+import es.rogertp.onda.core.model.BufferState
+import es.rogertp.onda.core.model.ConnState
+import es.rogertp.onda.core.model.LineKind
+import es.rogertp.onda.core.model.NetworkConfig
+import es.rogertp.onda.core.model.Settings
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+
+class ChatEngineTest {
+    private val ircd = FakeIrcd()
+    private val storage = MemoryStorage()
+    private val engines = ArrayList<ChatEngine>()
+    private val errors = CopyOnWriteArrayList<Throwable>()
+
+    private fun network(autojoin: List<String> = listOf("#general")) =
+        NetworkConfig(id = "pruebas", name = "Pruebas", host = "127.0.0.1", port = ircd.port, tls = false, autojoin = autojoin)
+
+    private fun engine(): ChatEngine = ChatEngine(storage, retryDelays = longArrayOf(150, 300)).also {
+        it.onError = { e -> errors.add(e) }
+        engines.add(it)
+    }
+
+    /** Un motor ya conectado como «rogelio» y dentro de #general. */
+    private fun connected(net: NetworkConfig = network()): ChatEngine = runBlocking {
+        val e = engine()
+        e.start()
+        e.loaded.await { it }
+        e.completeOnboarding("rogelio", net)
+        e.networks.await { it.firstOrNull()?.state == ConnState.CONNECTED }
+        if (net.autojoin.isNotEmpty()) e.buffer(GENERAL).await { it != null && it.users.size == 5 }
+        e
+    }
+
+    private suspend fun <T> StateFlow<T>.await(timeoutMs: Long = 5000, test: (T) -> Boolean): T = try {
+        withTimeout(timeoutMs) { first(test) }
+    } catch (e: Exception) {
+        throw AssertionError("No se ha cumplido a tiempo. Último valor: $value", e)
+    }
+
+    private fun test(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) {
+        runBlocking { block() }
+    }
+
+    private fun texts(state: BufferState?): List<String> = state?.lines?.map { it.text } ?: emptyList()
+
+    @After
+    fun tearDown() {
+        for (e in engines) e.shutdown()
+        ircd.close()
+        assertTrue("Fallos internos del motor: $errors", errors.isEmpty())
+    }
+
+    @Test
+    fun `la bienvenida conecta, entra en el canal y lo deja guardado`() = test {
+        val e = connected()
+        val status = e.networks.value.single()
+        assertEquals("rogelio", status.nick)
+        assertTrue(status.hasHistory)
+        val chat = e.chats.value.single()
+        assertEquals("#general", chat.title)
+        assertEquals(BufferKind.CHANNEL, chat.kind)
+        assertTrue(chat.joined)
+        val state = e.buffer(GENERAL).value!!
+        assertEquals(listOf("Roger", "ana", "pepe", "luis", "rogelio"), state.users.map { it.nick })
+        assertEquals(listOf("~", "@", "+", "", ""), state.users.map { it.prefix })
+        assertEquals("Tema de #general", state.topic)
+        assertTrue(state.connected && state.joined)
+        e.buffer(GENERAL).await { it?.modes?.keys == setOf('n', 't') }
+        val saved = Json.decodeFromString<AppConfig>(awaitFile(ChatEngine.CONFIG) { it.contains("onboarded\":true") })
+        assertEquals("rogelio", saved.settings.nick)
+        assertEquals(listOf("#general"), saved.networks.single().autojoin)
+    }
+
+    private fun awaitFile(name: String, test: (String) -> Boolean): String {
+        val end = System.currentTimeMillis() + 5000
+        while (System.currentTimeMillis() < end) {
+            storage.read(name)?.let { if (test(it)) return it }
+            Thread.sleep(20)
+        }
+        throw AssertionError("No se ha guardado $name como se esperaba: ${storage.read(name)}")
+    }
+
+    @Test
+    fun `los mensajes de otros cuentan como no leidos y las menciones avisan`() = test {
+        val e = connected()
+        val events = CopyOnWriteArrayList<EngineEvent>()
+        val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { e.events.collect { events.add(it) } }
+        val s = ircd.session()
+        s.send(":ana!a@casa PRIVMSG #general :hola a todos")
+        s.send(":ana!a@casa PRIVMSG #general :rogelio: ¿estás?")
+        s.send(":pepe!p@bar PRIVMSG #general :\u0001ACTION saluda\u0001")
+        val state = e.buffer(GENERAL).await { it!!.lines.count { l -> l.kind.isMessage } == 3 }!!
+        val lines = state.lines.filter { it.kind.isMessage }
+        assertEquals(listOf("hola a todos", "rogelio: ¿estás?", "saluda"), lines.map { it.text })
+        assertEquals(listOf("@", "@", "+"), lines.map { it.prefix })
+        assertEquals(listOf(false, true, false), lines.map { it.highlight })
+        assertEquals(LineKind.ACTION, lines[2].kind)
+        val chat = e.chats.await { it.single().unread == 3 }.single()
+        assertEquals(1, chat.mentions)
+        assertEquals("saluda", chat.lastText)
+        assertEquals("pepe", chat.lastNick)
+        withTimeout(3000) { while (events.none { it is EngineEvent.Notify }) kotlinx.coroutines.delay(10) }
+        val notify = events.filterIsInstance<EngineEvent.Notify>().single()
+        assertEquals("ana", notify.nick)
+        assertFalse(notify.isPrivate)
+
+        // Al abrir el chat se dan por leídos, y la marca queda antes del primer mensaje nuevo.
+        e.setActive(GENERAL)
+        e.chats.await { it.single().unread == 0 && it.single().mentions == 0 }
+        val opened = e.buffer(GENERAL).value!!
+        assertTrue(opened.readMarker < lines[0].id)
+        s.send(":luis!l@casa PRIVMSG #general :otro más")
+        e.buffer(GENERAL).await { texts(it).contains("otro más") }
+        assertEquals(0, e.chats.value.single().unread)
+        e.clearActive(GENERAL)
+        e.buffer(GENERAL).await { it!!.readMarker == it.lines.last().id }
+        collector.cancel()
+    }
+
+    @Test
+    fun `lo que envias se ve una sola vez aunque el servidor lo devuelva`() = test {
+        val e = connected()
+        e.setActive(GENERAL)
+        e.send(GENERAL, "hola, soy nuevo")
+        e.send(GENERAL, "/me saluda")
+        ircd.expect("el mensaje") { it == "PRIVMSG #general :hola, soy nuevo" }
+        ircd.expect("la acción") { it == "PRIVMSG #general :\u0001ACTION saluda\u0001" }
+        val state = e.buffer(GENERAL).await { st -> st!!.lines.count { it.self && it.kind.isMessage && it.msgid.isNotEmpty() } == 2 }!!
+        val mine = state.lines.filter { it.self && it.kind.isMessage }
+        assertEquals(listOf("hola, soy nuevo", "saluda"), mine.map { it.text })
+        assertEquals(listOf(LineKind.MSG, LineKind.ACTION), mine.map { it.kind })
+        assertEquals(0, e.chats.value.single().unread)
+    }
+
+    @Test
+    fun `un privado nuevo abre su chat y avisa`() = test {
+        val e = connected()
+        val events = CopyOnWriteArrayList<EngineEvent>()
+        val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { e.events.collect { events.add(it) } }
+        ircd.session().send(":Marta!m@casa PRIVMSG rogelio :¿tienes un momento?")
+        val chats = e.chats.await { it.size == 2 }
+        val chat = chats.first { it.kind == BufferKind.QUERY }
+        assertEquals("Marta", chat.title)
+        assertEquals(1, chat.unread)
+        assertEquals(1, chat.mentions)
+        withTimeout(3000) { while (events.none { it is EngineEvent.Notify }) kotlinx.coroutines.delay(10) }
+        assertTrue(events.filterIsInstance<EngineEvent.Notify>().single().isPrivate)
+        // Contestar desde ese chat.
+        e.send(chat.id, "sí, dime")
+        ircd.expect("la respuesta") { it == "PRIVMSG Marta :sí, dime" }
+        collector.cancel()
+    }
+
+    @Test
+    fun `entradas, salidas, expulsiones y cambios de modo actualizan la gente`() = test {
+        val e = connected()
+        val s = ircd.session()
+        s.send(":eva!e@casa JOIN #general")
+        s.send(":ana!a@casa MODE #general +v eva")
+        s.send(":ana!a@casa MODE #general +o-v rogelio pepe")
+        s.send(":luis!l@casa PART #general :me voy")
+        s.send(":pepe!p@bar QUIT :Quit: hasta luego")
+        s.send(":ana!a@casa NICK anita")
+        val state = e.buffer(GENERAL).await { st -> st!!.users.any { it.nick == "anita" } }!!
+        assertEquals(listOf("Roger", "anita", "rogelio", "eva"), state.users.map { it.nick })
+        assertEquals(listOf("~", "@", "@", "+"), state.users.map { it.prefix })
+        assertEquals("@", state.myPrefix)
+        assertTrue(state.isOp)
+        val t = texts(state)
+        assertTrue(t.toString(), t.contains("eva ha entrado"))
+        assertTrue(t.toString(), t.contains("luis ha salido (me voy)"))
+        assertTrue(t.toString(), t.contains("pepe se ha desconectado (hasta luego)"))
+        assertTrue(t.toString(), t.contains("ana ahora es anita"))
+        assertTrue(t.toString(), t.any { it.contains("operador") })
+
+        s.send(":anita!a@casa KICK #general rogelio :pórtate bien")
+        val out = e.buffer(GENERAL).await { !it!!.joined }!!
+        assertTrue(texts(out).last().contains("anita te ha expulsado de #general (pórtate bien)"))
+        assertFalse(e.chats.value.single().joined)
+        e.rejoin(GENERAL)
+        e.buffer(GENERAL).await { it!!.joined && it.users.size == 5 }
+    }
+
+    @Test
+    fun `las ordenes de siempre funcionan`() = test {
+        val e = connected()
+        val events = CopyOnWriteArrayList<EngineEvent>()
+        val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { e.events.collect { events.add(it) } }
+        e.send(GENERAL, "/join #musica")
+        ircd.expect("JOIN") { it == "JOIN #musica" }
+        e.chats.await { list -> list.any { it.title == "#musica" && it.users == 5 } }
+        withTimeout(3000) { while (events.none { it is EngineEvent.OpenChat }) kotlinx.coroutines.delay(10) }
+        assertEquals(BufferId.of("pruebas", "#musica"), events.filterIsInstance<EngineEvent.OpenChat>().first().buffer)
+        awaitFile(ChatEngine.CONFIG) { it.contains("#musica") }
+
+        e.send(GENERAL, "/msg ana hola ana")
+        ircd.expect("PRIVMSG") { it == "PRIVMSG ana :hola ana" }
+        e.chats.await { list -> list.any { it.title == "ana" } }
+
+        e.send(GENERAL, "/nick roger2")
+        ircd.expect("NICK") { it == "NICK roger2" }
+        e.networks.await { it.single().nick == "roger2" }
+        e.buffer(GENERAL).await { it!!.myNick == "roger2" && it.users.any { u -> u.nick == "roger2" } }
+
+        e.send(GENERAL, "/op pepe luis")
+        ircd.expect("MODE") { it == "MODE #general +oo pepe luis" }
+        e.send(GENERAL, "/kick pepe por pesado")
+        ircd.expect("KICK") { it == "KICK #general pepe :por pesado" }
+        e.send(GENERAL, "/away comiendo")
+        e.networks.await { it.single().away }
+        e.send(GENERAL, "/back")
+        e.networks.await { !it.single().away }
+        e.send(GENERAL, "/topic Tema nuevo")
+        ircd.expect("TOPIC") { it == "TOPIC #general :Tema nuevo" }
+        e.send(GENERAL, "//no es una orden")
+        ircd.expect("texto con barra") { it == "PRIVMSG #general :/no es una orden" }
+        e.send(GENERAL, "/kick")
+        e.buffer(GENERAL).await { texts(it).any { t -> t.startsWith("Así se usa: /kick") } }
+
+        e.send(BufferId.of("pruebas", "#musica"), "/part")
+        ircd.expect("PART") { it == "PART #musica" }
+        e.chats.await { list -> list.none { it.title == "#musica" } }
+        assertNull(e.buffer(BufferId.of("pruebas", "#musica")).value)
+        awaitFile(ChatEngine.CONFIG) { !it.contains("#musica") }
+        collector.cancel()
+    }
+
+    @Test
+    fun `si el servidor corta, se reconecta solo y vuelve a los canales`() = test {
+        val e = connected()
+        ircd.sessions.single().close()
+        e.networks.await { it.single().state != ConnState.CONNECTED }
+        assertFalse(e.buffer(GENERAL).await { !it!!.connected }!!.connected)
+        e.networks.await { it.single().state == ConnState.CONNECTED }
+        val state = e.buffer(GENERAL).await { it!!.connected && it.joined && it.users.size == 5 }!!
+        assertEquals("rogelio", state.myNick)
+        assertEquals(1, e.chats.value.size)
+    }
+
+    @Test
+    fun `desconectar a mano no reconecta, y conectar vuelve a entrar`() = test {
+        val e = connected()
+        e.disconnect("pruebas")
+        ircd.expect("QUIT") { it.startsWith("QUIT") }
+        e.networks.await { it.single().state == ConnState.DISCONNECTED && it.single().retryAt == 0L }
+        kotlinx.coroutines.delay(500)
+        assertEquals(ConnState.DISCONNECTED, e.networks.value.single().state)
+        e.connect("pruebas")
+        e.networks.await { it.single().state == ConnState.CONNECTED }
+        e.buffer(GENERAL).await { it!!.joined && it.users.size == 5 }
+    }
+
+    @Test
+    fun `apodo ocupado, cuenta y servidor sordo`() = test {
+        ircd.taken.add("rogelio")
+        val e = connected(network().copy(saslAccount = "cuenta", saslPassword = "secreto"))
+        assertEquals("rogelio_", e.networks.value.single().nick)
+        assertEquals("cuenta\u0000cuenta\u0000secreto", String(Base64.getDecoder().decode(ircd.saslPayload), Charsets.UTF_8))
+        assertEquals("rogelio_", e.buffer(GENERAL).value!!.myNick)
+
+        // El servidor deja de contestar: al comprobar la conexión se da por perdida y se reintenta.
+        kotlinx.coroutines.delay(400)
+        ircd.deaf = true
+        ircd.intercept = { _, _ -> true }
+        e.networkChanged(true)
+        e.networks.await(15_000) { it.single().state != ConnState.CONNECTED }
+        ircd.deaf = false
+        ircd.intercept = { _, _ -> false }
+        e.networks.await(10_000) { it.single().state == ConnState.CONNECTED }
+    }
+
+    @Test
+    fun `el historial del servidor rellena lo que falta sin repetir`() = test {
+        val base = System.currentTimeMillis() - 3_600_000
+        val before = listOf(Triple("ana", "primero", base), Triple("pepe", "segundo", base + 1000), Triple("ana", "rogelio: tercero", base + 2000))
+        ircd.history["#general"] = before
+        val e = connected()
+        val notified = ArrayList<EngineEvent.Notify>()
+        val job = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { e.events.collect { if (it is EngineEvent.Notify) notified.add(it) } }
+        val state = e.buffer(GENERAL).await { it!!.lines.count { l -> l.history } == 3 }!!
+        val old = state.lines.filter { it.history }
+        assertEquals(listOf("primero", "segundo", "rogelio: tercero"), old.map { it.text })
+        assertEquals(listOf(base, base + 1000, base + 2000), old.map { it.time })
+        // Lo que se dijo antes de entrar es contexto: se ve (con la mención marcada) pero no cuenta como pendiente.
+        assertTrue(old.last().highlight)
+        kotlinx.coroutines.delay(200)
+        assertEquals(0, e.chats.value.single().unread)
+        assertEquals(0, e.chats.value.single().mentions)
+        assertTrue(notified.isEmpty())
+
+        // Se corta la conexión y, mientras, hablan en el canal: al volver llega lo de antes y lo nuevo.
+        val now = System.currentTimeMillis()
+        ircd.history["#general"] = before + listOf(Triple("pepe", "cuarto", now), Triple("ana", "rogelio, ¿sigues ahí?", now + 10))
+        ircd.sessions.single().close()
+        e.networks.await { it.single().state != ConnState.CONNECTED }
+        e.networks.await { it.single().state == ConnState.CONNECTED }
+        ircd.expect("CHATHISTORY con fecha") { it.startsWith("CHATHISTORY LATEST #general timestamp=") }
+        val after = e.buffer(GENERAL).await { it!!.lines.count { l -> l.history } == 5 }!!
+        assertEquals(listOf("primero", "segundo", "rogelio: tercero", "cuarto", "rogelio, ¿sigues ahí?"), after.lines.filter { it.history }.map { it.text })
+        val chat = e.chats.await { it.single().unread == 2 }.single()
+        assertEquals(1, chat.mentions)
+        assertEquals("rogelio, ¿sigues ahí?", chat.lastText)
+        kotlinx.coroutines.delay(100)
+        assertEquals(listOf("rogelio, ¿sigues ahí?"), notified.map { it.text })
+        job.cancel()
+    }
+
+    @Test
+    fun `al volver a abrir la app siguen los chats, las lineas y lo no leido`() = test {
+        val first = connected()
+        val s = ircd.session()
+        first.setActive(GENERAL)
+        s.send(":ana!a@casa PRIVMSG #general :leído")
+        first.buffer(GENERAL).await { texts(it).contains("leído") }
+        first.clearActive(GENERAL)
+        first.buffer(GENERAL).await { it!!.readMarker != Long.MAX_VALUE }
+        kotlinx.coroutines.delay(50)
+        s.send(":ana!a@casa PRIVMSG #general :sin leer, rogelio")
+        s.send(":Marta!m@casa PRIVMSG rogelio :privado pendiente")
+        first.chats.await { list -> list.size == 2 && list.all { it.unread == 1 } }
+        first.send(GENERAL, "mío")
+        first.buffer(GENERAL).await { st -> st!!.lines.any { it.self && it.msgid.isNotEmpty() } }
+        first.persistNow()
+        awaitFile(ChatEngine.STATE) { it.contains("Marta") && it.contains("lastRead") }
+        val end = System.currentTimeMillis() + 3000
+        while ((storage.lines[GENERAL]?.size ?: 0) < 3 && System.currentTimeMillis() < end) Thread.sleep(20)
+        first.shutdown()
+        ircd.close()
+
+        // Otra sesión de la app, sin servidor: lo guardado se ve igual.
+        val second = engine()
+        second.start()
+        second.loaded.await { it }
+        assertTrue(second.config.value.onboarded)
+        val chats = second.chats.await { it.size == 2 }
+        val general = chats.first { it.title == "#general" }
+        val marta = chats.first { it.title == "Marta" }
+        assertEquals(1, general.unread)
+        assertEquals(1, general.mentions)
+        assertEquals(1, marta.unread)
+        assertEquals("mío", general.lastText)
+        assertTrue(general.lastSelf)
+        val state = second.buffer(GENERAL).await { it != null }!!
+        assertEquals(listOf("leído", "sin leer, rogelio", "mío"), state.lines.map { it.text })
+        val unreadLine = state.lines.first { it.text.startsWith("sin leer") }
+        assertTrue(state.readMarker < unreadLine.id)
+        assertTrue(state.readMarker >= state.lines.first().id)
+    }
+
+    @Test
+    fun `lista de canales e informacion de una persona`() = test {
+        val e = connected()
+        e.requestList("pruebas")
+        val list = e.channelLists.await { it["pruebas"]?.at != 0L && it["pruebas"]?.loading == false }["pruebas"]!!
+        assertEquals(listOf("#musica", "#general", "#vacio"), list.channels.map { it.name })
+        assertEquals("Música", list.channels[0].topic)
+        assertEquals(30, list.channels[0].users)
+
+        e.requestWhois("pruebas", "ana")
+        val w = e.whois.await { it != null && !it.loading }!!
+        assertTrue(w.found)
+        assertEquals("usuario", w.user)
+        assertEquals("casa.example", w.host)
+        assertEquals("Nombre Real", w.realname)
+        assertEquals(listOf("@#general", "+#musica"), w.channels)
+        assertEquals("cuenta_ana", w.account)
+        assertEquals(120L, w.idleSeconds)
+        assertTrue(w.secure)
+        e.requestWhois("pruebas", "nadie")
+        assertFalse(e.whois.await { it != null && it.nick == "nadie" && !it.loading }!!.found)
+    }
+
+    @Test
+    fun `no poder entrar en un canal se explica en el propio chat`() = test {
+        val e = connected()
+        e.openTarget("pruebas", "#prohibido")
+        val id = BufferId.of("pruebas", "#prohibido")
+        val state = e.buffer(id).await { it != null && !it.joined }!!
+        assertEquals(listOf("No puedes entrar en #prohibido: estás vetado."), texts(state))
+        assertNotNull(e.chats.value.firstOrNull { it.id == id })
+        e.closeChat(id)
+        e.chats.await { list -> list.none { it.id == id } }
+    }
+
+    @Test
+    fun `silenciar e ignorar`() = test {
+        val e = connected()
+        val events = CopyOnWriteArrayList<EngineEvent>()
+        val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { e.events.collect { events.add(it) } }
+        e.setMuted(GENERAL, true)
+        e.chats.await { it.single().muted }
+        e.setIgnored("pepe", true)
+        e.config.await { "pepe" in it.settings.ignore }
+        val s = ircd.session()
+        s.send(":pepe!p@bar PRIVMSG #general :rogelio no me leas")
+        s.send(":ana!a@casa PRIVMSG #general :rogelio, mira")
+        e.buffer(GENERAL).await { texts(it).contains("rogelio, mira") }
+        assertFalse(texts(e.buffer(GENERAL).value).contains("rogelio no me leas"))
+        kotlinx.coroutines.delay(100)
+        assertTrue(events.none { it is EngineEvent.Notify })
+        assertEquals(Settings().copy(nick = "rogelio", muted = listOf(GENERAL.toString()), ignore = listOf("pepe")), e.config.value.settings)
+        collector.cancel()
+    }
+
+    companion object {
+        val GENERAL = BufferId.of("pruebas", "#general")
+    }
+}
