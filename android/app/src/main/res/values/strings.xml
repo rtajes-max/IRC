@@ -1,0 +1,249 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Onda IRC</string>
+
+    <!-- General -->
+    <string name="hoy">Hoy</string>
+    <string name="ayer">Ayer</string>
+    <string name="volver">Volver</string>
+    <string name="cancelar">Cancelar</string>
+    <string name="aceptar">Aceptar</string>
+    <string name="guardar">Guardar</string>
+    <string name="si">Sí</string>
+    <string name="tu">Tú</string>
+    <string name="mas_opciones">Más opciones</string>
+    <string name="reconectar">Reconectar</string>
+
+    <!-- Conversación -->
+    <string name="mensajes_nuevos">Mensajes nuevos</string>
+    <string name="ver_persona">Ver a %1$s</string>
+    <string name="opciones_mensaje">Opciones del mensaje</string>
+    <string name="ver_detalle">Ver el detalle</string>
+    <string name="ocultar_detalle">Ocultar el detalle</string>
+    <string name="escribe_comando">Escribe un comando…</string>
+    <string name="mensaje_a">Mensaje a %1$s</string>
+    <string name="enviar">Enviar</string>
+    <string name="ir_al_final">Ir a lo último</string>
+    <string name="sin_conexion_chat">Sin conexión con la red</string>
+    <string name="no_estas_en_canal">Ya no estás en este canal</string>
+    <string name="volver_a_entrar">Volver a entrar</string>
+    <string name="fuera_del_canal">Ya no estás dentro</string>
+    <string name="privado_en">Privado en %1$s</string>
+    <string name="canal_de">Canal de %1$s</string>
+    <string name="mensajes_del_servidor">Mensajes del servidor</string>
+    <string name="ver_informacion">Ver la información</string>
+    <string name="silenciado">Silenciado</string>
+    <string name="personas_del_canal">Personas del canal</string>
+    <string name="silenciar">Silenciar</string>
+    <string name="quitar_silencio">Quitar el silencio</string>
+    <string name="silenciar_avisos">Silenciar los avisos</string>
+    <string name="salir_del_canal">Salir del canal</string>
+    <string name="cerrar_chat">Cerrar el chat</string>
+    <string name="canal_vacio">Todavía no hay mensajes aquí.\n¡Di hola!</string>
+    <string name="privado_vacio">Escribe el primer mensaje.\nSolo lo veréis vosotros dos.</string>
+    <string name="consola_vacia">Aquí aparecen los mensajes del servidor.</string>
+    <plurals name="personas">
+        <item quantity="one">%1$d persona</item>
+        <item quantity="other">%1$d personas</item>
+    </plurals>
+    <plurals name="personas_en">
+        <item quantity="one">%1$d persona en %2$s</item>
+        <item quantity="other">%1$d personas en %2$s</item>
+    </plurals>
+    <plurals name="ver_personas">
+        <item quantity="one">Ver quién está (%1$d persona)</item>
+        <item quantity="other">Ver quién está (%1$d personas)</item>
+    </plurals>
+
+    <!-- Ficha de una persona -->
+    <string name="buscando_informacion">Buscando información…</string>
+    <string name="ya_no_conectado">Ya no está conectado</string>
+    <string name="privado">Privado</string>
+    <string name="mencionar">Mencionar</string>
+    <string name="ignorar">Ignorar</string>
+    <string name="dejar_de_ignorar">No ignorar</string>
+    <string name="moderacion">Moderación</string>
+    <string name="moderacion_solo_ops">Moderación · solo para operadores del canal</string>
+    <string name="dar_op">Hacer operador</string>
+    <string name="quitar_op">Quitar el operador</string>
+    <string name="dar_voz">Dar voz</string>
+    <string name="quitar_voz">Quitar la voz</string>
+    <string name="expulsar">Expulsar</string>
+    <string name="vetar">Vetar</string>
+    <string name="vetar_y_expulsar">Vetar y expulsar</string>
+    <string name="expulsar_a">¿Expulsar a %1$s?</string>
+    <string name="expulsar_explicacion">Saldrá de %1$s, pero podrá volver a entrar.</string>
+    <string name="vetar_a">¿Vetar a %1$s?</string>
+    <string name="vetar_y_expulsar_a">¿Vetar y expulsar a %1$s?</string>
+    <string name="vetar_explicacion">No podrá entrar en %1$s hasta que alguien le quite el veto.</string>
+    <string name="motivo_opcional">Motivo (opcional)</string>
+    <string name="dato_direccion">Dirección</string>
+    <string name="dato_cuenta">Cuenta</string>
+    <string name="dato_ausente">Ausente</string>
+    <string name="dato_inactivo">Sin escribir</string>
+    <string name="dato_canales">Canales</string>
+    <string name="dato_red">Red</string>
+    <string name="dato_conexion">Conexión</string>
+    <string name="operador_de_red">Es operador de la red</string>
+    <string name="conexion_cifrada">Cifrada</string>
+    <string name="ausente">ausente</string>
+
+    <!-- Opciones de un mensaje -->
+    <string name="responder">Responder</string>
+    <string name="copiar_texto">Copiar el texto</string>
+
+    <!-- Personas del canal -->
+    <string name="buscar_persona">Buscar a alguien</string>
+    <string name="rango_fundadores">Fundadores</string>
+    <string name="rango_admins">Administradores</string>
+    <string name="rango_ops">Operadores</string>
+    <string name="rango_medio_ops">Medio operadores</string>
+    <string name="rango_voz">Con voz</string>
+    <string name="rango_resto">Sin rango</string>
+
+    <!-- Información del canal -->
+    <string name="tema">Tema del canal</string>
+    <string name="sin_tema">Nadie ha puesto un tema todavía.</string>
+    <string name="modos_del_canal">Modos: %1$s</string>
+
+    <!-- Bienvenida -->
+    <string name="bienvenida_lema">Canales, gente y conversación.\nEl chat de siempre, ahora en tu móvil.</string>
+    <string name="tu_apodo">Tu apodo</string>
+    <string name="tu_apodo_explicacion">Así te verán los demás. Sin espacios.</string>
+    <string name="red">Red</string>
+    <string name="cambiar">Cambiar</string>
+    <string name="empezar">Empezar a chatear</string>
+    <string name="bienvenida_nota">Sin registros ni contraseñas. Podrás añadir más redes cuando quieras.</string>
+    <string name="cifrada_corto">cifrada</string>
+    <string name="sin_cifrar">sin cifrar</string>
+
+    <!-- Elegir red -->
+    <string name="elige_red">Elige una red</string>
+    <string name="buscar_red">Buscar por nombre o idioma</string>
+    <string name="otra_red">Otra red…</string>
+    <string name="otra_red_explicacion">Escribir la dirección de un servidor</string>
+    <string name="ninguna_red">Ninguna red del catálogo coincide con «%1$s». Puedes escribir su dirección con «Otra red…».</string>
+    <string name="recomendada">Recomendada</string>
+    <string name="categoria_adultos">Adultos</string>
+    <string name="categoria_descargas">Descargas</string>
+    <plurals name="personas_conectadas">
+        <item quantity="one">%1$s persona</item>
+        <item quantity="other">%1$s personas</item>
+    </plurals>
+    <string name="borrar">Borrar</string>
+
+    <!-- Editar una red -->
+    <string name="anadir_red">Añadir red</string>
+    <string name="editar_red">Cambiar los datos de la red</string>
+    <string name="servidor">Dirección del servidor</string>
+    <string name="puerto">Puerto</string>
+    <string name="conexion_cifrada_titulo">Conexión cifrada</string>
+    <string name="cifrada_explicacion">Nadie puede leer lo que envías por el camino.</string>
+    <string name="sin_cifrar_explicacion">Sin cifrar: otros podrían leer lo que envías.</string>
+    <string name="nombre_red">Nombre (opcional)</string>
+    <string name="nombre_red_ejemplo">Mi red</string>
+    <string name="tu_cuenta">Tu cuenta en esta red</string>
+    <string name="tu_cuenta_explicacion">Solo si tienes el apodo registrado. Si no, déjalo vacío.</string>
+    <string name="apodo_en_red">Apodo en esta red</string>
+    <string name="apodo_en_red_explicacion">Vacío: el mismo que en las demás.</string>
+    <string name="cuenta_usuario">Nombre de la cuenta</string>
+    <string name="cuenta_clave">Contraseña de la cuenta</string>
+    <string name="avanzado">Opciones avanzadas</string>
+    <string name="clave_servidor">Contraseña del servidor</string>
+    <string name="clave_servidor_explicacion">Solo para servidores privados que la piden al entrar.</string>
+    <string name="conectar_al_abrir">Conectar al abrir la app</string>
+    <string name="aceptar_certificado">Aceptar certificados no válidos</string>
+    <string name="aceptar_certificado_explicacion">Solo si confías en el servidor: reduce la seguridad.</string>
+    <string name="eliminar_red">Eliminar esta red</string>
+    <string name="eliminar_red_pregunta">¿Eliminar %1$s?</string>
+    <string name="eliminar_red_explicacion">Se cerrarán sus chats y se borrará su historial de este teléfono.</string>
+    <string name="eliminar">Eliminar</string>
+
+    <!-- Inicio -->
+    <string name="tab_chats">Chats</string>
+    <string name="tab_explorar">Explorar</string>
+    <string name="tab_yo">Yo</string>
+    <string name="sin_chats">Aún no tienes chats</string>
+    <string name="sin_chats_explicacion">Entra en un canal para empezar a hablar con gente.</string>
+    <string name="explorar_canales">Explorar canales</string>
+    <string name="escribir_canal">Ya sé a qué canal quiero ir</string>
+    <string name="nuevo_chat">Nuevo chat</string>
+    <string name="nuevo_chat_explicacion">Con # entras en un canal. Sin #, abres un privado con esa persona.</string>
+    <string name="canal_o_apodo">#canal o apodo</string>
+    <string name="entrar">Entrar</string>
+    <string name="abrir_privado">Abrir privado</string>
+    <string name="vista_canal_vacio">Acabas de entrar</string>
+    <string name="vista_privado_vacio">Chat privado</string>
+    <string name="conectando_a">Conectando a %1$s…</string>
+    <string name="reintentando">Sin conexión con %1$s. Reintentando…</string>
+    <string name="red_desconectada">%1$s está desconectada</string>
+    <string name="reintentar_ya">Ahora</string>
+    <string name="conectar">Conectar</string>
+    <string name="desconectar">Desconectar</string>
+    <string name="dejar_de_intentar">Dejar de intentarlo</string>
+    <string name="conectado">Conectado</string>
+    <string name="conectado_como">Conectado como %1$s</string>
+    <string name="conectando">Conectando…</string>
+    <string name="sin_conexion">Sin conexión</string>
+    <string name="sin_conexion_reintentando">Sin conexión · reintentando</string>
+
+    <!-- Explorar -->
+    <string name="buscar_canales">Buscar canales</string>
+    <string name="actualizar_lista">Actualizar la lista</string>
+    <string name="sin_redes">No hay ninguna red</string>
+    <string name="sin_redes_explicacion">Añade una red para ver sus canales.</string>
+    <string name="explorar_sin_conexion">Sin conexión con %1$s</string>
+    <string name="explorar_sin_conexion_explicacion">Los canales aparecerán en cuanto vuelva la conexión.</string>
+    <string name="lista_error">No se ha podido pedir la lista</string>
+    <string name="reintentar">Reintentar</string>
+    <string name="pidiendo_canales">Pidiendo la lista de canales…</string>
+    <plurals name="recibiendo_canales">
+        <item quantity="one">Recibiendo canales… %1$d</item>
+        <item quantity="other">Recibiendo canales… %1$d</item>
+    </plurals>
+    <string name="sin_canales">Esta red no enseña sus canales</string>
+    <string name="sin_canales_explicacion">Si sabes el nombre de un canal, escríbelo arriba para entrar.</string>
+    <string name="sin_resultados">Ningún canal coincide</string>
+    <string name="sin_resultados_explicacion">No hay canales con «%1$s». Puedes crearlo: los canales nacen cuando alguien entra.</string>
+    <string name="crear_canal">Entrar en %1$s</string>
+    <string name="lista_recortada">Se muestran los %1$d canales con más gente de %2$d. Usa el buscador para encontrar el resto.</string>
+    <string name="dentro">Dentro</string>
+
+    <!-- Yo -->
+    <string name="estado_disponible">Disponible</string>
+    <string name="estado_ausente">Ausente</string>
+    <string name="cambiar_apodo">Cambiar el apodo</string>
+    <string name="ausente_titulo">Estoy ausente</string>
+    <string name="ausente_explicacion">Quien te escriba verá que no estás.</string>
+    <string name="cambiar_mensaje_ausencia">Cambiar el mensaje de ausencia</string>
+    <string name="mensaje_ausencia">Mensaje de ausencia</string>
+    <string name="mensaje_ausencia_explicacion">Lo verá quien te escriba</string>
+    <string name="redes">Redes</string>
+    <string name="anadir_otra_red">Añadir otra red</string>
+    <string name="apariencia">Apariencia</string>
+    <string name="tema_app">Tema</string>
+    <string name="tema_sistema">El del móvil</string>
+    <string name="tema_claro">Claro</string>
+    <string name="tema_oscuro">Oscuro</string>
+    <string name="estilo_mensajes">Mensajes</string>
+    <string name="estilo_burbujas">Burbujas</string>
+    <string name="estilo_clasico">Clásico (IRC)</string>
+    <string name="tamano_texto_muestra">Así se leerán los mensajes.</string>
+    <string name="colores_sistema">Colores de tu fondo de pantalla</string>
+    <string name="colores_sistema_explicacion">Usa los colores del móvil en vez del azul de Onda.</string>
+    <string name="ajustes_chats">Chats</string>
+    <string name="entradas_salidas">Entradas y salidas</string>
+    <string name="entradas_salidas_explicacion">Qué avisos de «ha entrado» y «ha salido» se ven en los canales.</string>
+    <string name="entradas_todas">Todas</string>
+    <string name="entradas_hablantes">Solo de quien ha hablado hace poco</string>
+    <string name="entradas_ninguna">Ninguna</string>
+    <string name="enter_envia">Enviar con Intro</string>
+    <string name="enter_envia_explicacion">La tecla Intro del teclado envía el mensaje.</string>
+    <string name="avisos">Avisos</string>
+    <string name="avisar_menciones">Cuando me mencionan</string>
+    <string name="avisar_menciones_explicacion">Alguien escribe tu apodo en un canal.</string>
+    <string name="avisar_privados">Mensajes privados</string>
+    <string name="mantener_conexion">Seguir conectado con la app cerrada</string>
+    <string name="mantener_conexion_explicacion">Verás un aviso fijo mientras Onda siga conectada.</string>
+    <string name="version_app">Onda IRC %1$s</string>
+</resources>
