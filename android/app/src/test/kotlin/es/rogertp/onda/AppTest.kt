@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -356,5 +357,49 @@ class AppTest {
         // 6. De vuelta en «Yo» con el apodo nuevo.
         compose.onNodeWithContentDescription("Volver").performClick()
         espera("de vuelta en Yo") { hayTag("perfil") && hay("zoe") }
+    }
+
+    @Test
+    fun `tu perfil - cambiar de red con la lista de redes conocidas`() {
+        entrar()
+        val hispano = "IRC-Hispano / Chat Hispano"
+
+        // 1. Desde tu círculo se llega también a las redes: «Añadir otra red» abre la lista de las conocidas.
+        compose.onNodeWithTag("tab-me").performClick()
+        espera("la pestaña Yo") { hayTag("perfil") }
+        compose.onNodeWithTag("perfil").performClick()
+        espera("la pantalla del perfil") { hay("Tu perfil") && hayTag("anadir-red") }
+        compose.onNodeWithTag("anadir-red").performScrollTo().performClick()
+        espera("la lista de redes") { hay("Elige una red") && hay("Libera.Chat") }
+
+        // 2. Se busca por nombre y se toca: queda guardada y conecta sola, sin soltar la que ya había.
+        compose.onNodeWithText("Buscar por nombre o idioma").performTextInput("hispano")
+        espera("la búsqueda") { hay(hispano) && !hay("Libera.Chat") }
+        captura("11-elegir-red")
+        compose.onNodeWithText(hispano).performClick()
+        espera("la red nueva guardada") { app.engine.config.value.networks.map { it.name } == listOf("RogerNet", hispano) }
+        espera("el aviso de que está conectando") { hay("Red añadida: conectando con $hispano") }
+        espera("las dos redes conectadas") { app.engine.networks.value.size == 2 && app.engine.networks.value.all { it.state == ConnState.CONNECTED } }
+        assertEquals(2, ircd.sessions.count { it.welcomed })
+        espera("las dos en la lista de redes") { hay("RogerNet") && hay(hispano) }
+        captura("12-perfil-dos-redes")
+        espera("el aviso retirado", 15000) { !hay("Red añadida") }
+
+        // 3. Para dejar la anterior: tocarla → «Eliminar esta red». Pregunta antes, y se despide del servidor.
+        compose.onNodeWithText("RogerNet").performScrollTo().performClick()
+        espera("la ficha de la red") { hay("Eliminar esta red") }
+        compose.onNodeWithText("Eliminar esta red").performClick()
+        espera("la pregunta antes de eliminar") { hay("¿Eliminar RogerNet?") }
+        captura("13-eliminar-red")
+        compose.onNodeWithText("Eliminar").performClick()
+        ircd.expect("la despedida de la red eliminada") { it.startsWith("QUIT") }
+        espera("solo queda la red nueva") { app.engine.config.value.networks.map { it.name } == listOf(hispano) && !hay("RogerNet") }
+        assertEquals(ConnState.CONNECTED, app.engine.networks.value.single().state)
+
+        // 4. Sus canales se han ido con ella.
+        compose.onNodeWithContentDescription("Volver").performClick()
+        espera("de vuelta en Yo") { hayTag("perfil") }
+        compose.onNodeWithTag("tab-channels").performClick()
+        espera("ningún canal de la red eliminada") { hayTag("canales-vacio") && !hay("#general") }
     }
 }

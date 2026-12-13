@@ -395,7 +395,13 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
             }
         }
 
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 84.dp))
+        // Los avisos salen por encima de la barra de pestañas o de la caja de escribir. En el perfil y en los datos
+        // de una red no hay nada abajo: ahí bajan del todo, para no tapar lo que se acaba de cambiar.
+        val nothingBelow = !twoPane && (editor != null || profile)
+        SnackbarHost(
+            snackbar,
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = if (nothingBelow) 4.dp else 84.dp),
+        )
     }
 
     if (picking) {

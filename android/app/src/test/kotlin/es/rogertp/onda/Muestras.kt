@@ -135,7 +135,7 @@ object Muestras {
         configs = listOf(Catalog.config(Catalog.ROGERNET)),
         settings = Settings(nick = "rogelio"),
         lists = listas,
-        version = "0.1.0",
+        version = "0.2.0",
         now = ahora,
     )
 
