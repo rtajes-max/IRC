@@ -17,7 +17,6 @@ import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -129,7 +128,8 @@ class ChatEngineTest {
         assertTrue(opened.readMarker < lines[0].id)
         s.send(":luis!l@casa PRIVMSG #general :otro más")
         e.buffer(GENERAL).await { texts(it).contains("otro más") }
-        assertEquals(0, e.chats.value.single().unread)
+        // (La lista de chats se publica un instante después que el chat: se espera a que lo refleje.)
+        assertEquals(0, e.chats.await { it.single().lastText == "otro más" }.single().unread)
         e.clearActive(GENERAL)
         e.buffer(GENERAL).await { it!!.readMarker == it.lines.last().id }
         collector.cancel()
@@ -147,7 +147,7 @@ class ChatEngineTest {
         val mine = state.lines.filter { it.self && it.kind.isMessage }
         assertEquals(listOf("hola, soy nuevo", "saluda"), mine.map { it.text })
         assertEquals(listOf(LineKind.MSG, LineKind.ACTION), mine.map { it.kind })
-        assertEquals(0, e.chats.value.single().unread)
+        assertEquals(0, e.chats.await { it.single().lastText == "saluda" }.single().unread)
     }
 
     @Test
@@ -193,8 +193,8 @@ class ChatEngineTest {
 
         s.send(":anita!a@casa KICK #general rogelio :pórtate bien")
         val out = e.buffer(GENERAL).await { !it!!.joined }!!
-        assertTrue(texts(out).last().contains("anita te ha expulsado de #general (pórtate bien)"))
-        assertFalse(e.chats.value.single().joined)
+        assertTrue(texts(out).takeLast(4).toString(), texts(out).last().contains("anita te ha expulsado de #general (pórtate bien)"))
+        e.chats.await { !it.single().joined }
         e.rejoin(GENERAL)
         e.buffer(GENERAL).await { it!!.joined && it.users.size == 5 }
     }
@@ -437,7 +437,7 @@ class ChatEngineTest {
         val id = BufferId.of("pruebas", "#prohibido")
         val state = e.buffer(id).await { it != null && !it.joined }!!
         assertEquals(listOf("No puedes entrar en #prohibido: estás vetado."), texts(state))
-        assertNotNull(e.chats.value.firstOrNull { it.id == id })
+        e.chats.await { list -> list.any { it.id == id } }
         e.closeChat(id)
         e.chats.await { list -> list.none { it.id == id } }
     }

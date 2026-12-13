@@ -96,7 +96,7 @@ object ChatLayout {
                         prev.line.self == l.self &&
                         Irc.lower(prev.line.nick) == Irc.lower(l.nick) &&
                         l.time - prev.line.time in 0..GROUP_WINDOW
-                    if (grouped) out[prevMsg] = prev!!.copy(last = false)
+                    if (grouped) out[prevMsg] = prev.copy(last = false)
                     out.add(ChatItem.Message(l, first = !grouped, last = true))
                     prevMsg = out.size - 1
                 }

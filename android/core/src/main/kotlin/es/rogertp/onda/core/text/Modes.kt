@@ -172,7 +172,7 @@ object Modes {
             val ch = changes[i]
             val isRank = ch.mode in prefixModes && ch.arg != null
             val isList = !isRank && ch.mode in groups.list && ch.arg != null
-            if (isRank && isMe(ch.arg!!)) {
+            if (isRank && isMe(ch.arg)) {
                 val (name, art) = RANKS[ch.mode] ?: ("+${ch.mode}" to "el +${ch.mode}")
                 val self = if (byMe) (if (ch.add) "te das $name" else "te quitas $art") else if (ch.add) "te da $name" else "te quita $art"
                 val tail = if (ch.mode == 'o') (if (ch.add) ": ya eres operador" else ": ya no eres operador") else ""
@@ -181,7 +181,7 @@ object Modes {
                 continue
             }
             if (isRank || isList) {
-                val who = arrayListOf(ch.arg!!)
+                val who = arrayListOf(ch.arg)
                 var j = i + 1
                 while (j < changes.size) {
                     val n = changes[j]

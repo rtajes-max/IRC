@@ -11,10 +11,13 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import es.rogertp.onda.R
 import es.rogertp.onda.core.model.BufferId
@@ -99,7 +103,8 @@ fun HomeScreen(
                         selected = t == tab,
                         onClick = { onTab(t) },
                         icon = { TabIcon(t, state.unread) },
-                        label = { Text(stringResource(t.label)) },
+                        label = { TabLabel(t, t == tab) },
+                        colors = NavigationBarItemDefaults.colors(selectedTextColor = MaterialTheme.colorScheme.primary),
                         modifier = Modifier.testTag("tab-${t.name.lowercase()}"),
                     )
                 }
@@ -121,10 +126,17 @@ fun HomeRail(tab: HomeTab, unread: Int, onTab: (HomeTab) -> Unit, modifier: Modi
                 selected = t == tab,
                 onClick = { onTab(t) },
                 icon = { TabIcon(t, unread) },
-                label = { Text(stringResource(t.label)) },
+                label = { TabLabel(t, t == tab) },
+                colors = NavigationRailItemDefaults.colors(selectedTextColor = MaterialTheme.colorScheme.primary),
             )
         }
     }
+}
+
+/** El nombre de la pestaña; el de la elegida, más marcado, para que se vea de un vistazo dónde se está. */
+@Composable
+private fun TabLabel(tab: HomeTab, selected: Boolean) {
+    Text(stringResource(tab.label), fontWeight = if (selected) FontWeight.SemiBold else null)
 }
 
 @Composable

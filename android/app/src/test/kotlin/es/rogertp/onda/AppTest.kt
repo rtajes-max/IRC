@@ -2,6 +2,7 @@ package es.rogertp.onda
 
 import android.app.NotificationManager
 import android.content.Context
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -11,8 +12,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import es.rogertp.onda.core.engine.FakeIrcd
@@ -34,6 +37,9 @@ import org.robolectric.annotation.GraphicsMode
 /** La app de verdad, pero hablando con un servidor IRC de mentira en esta misma máquina. */
 class PruebaApp : OndaApp() {
     override fun onCreate() {
+        // Como en un móvil de verdad, se maneja con el dedo; si no, las capturas marcan lo último pulsado
+        // como si se manejara con teclado.
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
         ircd = FakeIrcd()
         super.onCreate()
     }
@@ -83,6 +89,14 @@ class AppTest {
     /** El texto aparece dentro de la conversación abierta (no en la lista de chats). */
     private fun enChat(texto: String): Boolean =
         compose.onAllNodes(hasText(texto, substring = true) and hasAnyAncestor(hasTestTag("mensajes"))).fetchSemanticsNodes().isNotEmpty()
+
+    /**
+     * Cambia de pestaña sin tocar la pantalla: en estas pruebas la onda que deja una pulsación no llega a
+     * apagarse y saldría en las capturas. (Pulsar las pestañas de verdad se prueba en la otra prueba.)
+     */
+    private fun pestana(tag: String) {
+        compose.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick)
+    }
 
     private fun captura(nombre: String) {
         compose.waitForIdle()
@@ -146,12 +160,12 @@ class AppTest {
         espera("la lista de chats otra vez") { compose.onAllNodes(hasTestTag("chats")).fetchSemanticsNodes().isNotEmpty() }
 
         // 9. Explorar: la lista de canales de la red.
-        compose.onNodeWithTag("tab-explore").performClick()
+        pestana("tab-explore")
         espera("la lista de canales") { hay("#musica") }
         captura("4-explorar")
 
         // 10. Yo: ajustes.
-        compose.onNodeWithTag("tab-me").performClick()
+        pestana("tab-me")
         espera("los ajustes") { hay("rogelio") }
         captura("5-yo")
     }
@@ -170,5 +184,12 @@ class AppTest {
         compose.activityRule.scenario.recreate()
         espera("los chats tras recrear") { hay("#general") }
         assertTrue(!hay("Empezar a chatear"))
+        // Las pestañas, pulsándolas: explorar, yo y de vuelta a los chats.
+        compose.onNodeWithTag("tab-explore").performClick()
+        espera("la lista de canales") { hay("#musica") }
+        compose.onNodeWithTag("tab-me").performClick()
+        espera("los ajustes") { hay("Apariencia") }
+        compose.onNodeWithTag("tab-chats").performClick()
+        espera("los chats otra vez") { compose.onAllNodes(hasTestTag("chats")).fetchSemanticsNodes().isNotEmpty() }
     }
 }
