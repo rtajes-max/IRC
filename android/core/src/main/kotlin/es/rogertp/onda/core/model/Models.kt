@@ -94,6 +94,8 @@ data class NetworkStatus(
     val hasHistory: Boolean = false,
     /** El usuario quiere esta red conectada (aunque ahora mismo no lo esté y se esté reintentando). */
     val wanted: Boolean = false,
+    /** Apartada: se dejó al pasar a otra red. Sigue guardada, pero sus chats no salen en las listas. */
+    val aside: Boolean = false,
     /** Apodo que se quiere aquí y ahora mismo está ocupado: se cogerá en cuanto quede libre. Vacío si no hay. */
     val pendingNick: String = "",
 )

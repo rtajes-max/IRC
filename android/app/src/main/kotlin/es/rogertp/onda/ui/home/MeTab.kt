@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Edit
@@ -113,7 +114,8 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
                     Text(state.nick, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         when {
-                            online == 0 -> stringResource(R.string.sin_conexion)
+                            // Desconectado porque así lo ha querido, o sin conexión a su pesar.
+                            online == 0 -> stringResource(if (state.networks.none { it.wanted }) R.string.estado_desconectado else R.string.sin_conexion)
                             away -> stringResource(R.string.estado_ausente)
                             else -> stringResource(R.string.estado_disponible)
                         },
@@ -306,11 +308,14 @@ fun MeTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier)
     networkSheet?.let { id -> NetworkSheet(id, state, actions, onDismiss = { networkSheet = null }) }
 }
 
-/** Tus redes, cada una con su estado, y la fila para añadir otra (de la lista de redes conocidas o a mano). */
+/**
+ * Tus redes, cada una con su estado (primero las que están a la vista; debajo, las que se dejaron al cambiar),
+ * y la fila para cambiar a otra, de la lista de redes conocidas o escrita a mano.
+ */
 @Composable
 fun NetworksCard(state: HomeState, actions: HomeActions, onNetwork: (String) -> Unit, modifier: Modifier = Modifier) {
     SectionCard(modifier) {
-        for (n in state.networks) {
+        for (n in state.networks.sortedBy { it.aside }) {
             val failed = n.error.isNotEmpty() && n.state == ConnState.DISCONNECTED
             SettingRow(
                 title = n.name,
@@ -322,9 +327,9 @@ fun NetworksCard(state: HomeState, actions: HomeActions, onNetwork: (String) -> 
             )
         }
         SettingRow(
-            title = stringResource(if (state.networks.isEmpty()) R.string.anadir_red else R.string.anadir_otra_red),
-            subtitle = stringResource(R.string.anadir_otra_red_explicacion),
-            icon = Icons.Rounded.Add,
+            title = stringResource(if (state.networks.isEmpty()) R.string.anadir_red else R.string.cambiar_de_red),
+            subtitle = stringResource(if (state.networks.isEmpty()) R.string.anadir_red_explicacion else R.string.cambiar_de_red_explicacion),
+            icon = if (state.networks.isEmpty()) Icons.Rounded.Add else Icons.Rounded.SwapHoriz,
             onClick = { actions.addNetwork() },
             modifier = Modifier.testTag("anadir-red"),
         )

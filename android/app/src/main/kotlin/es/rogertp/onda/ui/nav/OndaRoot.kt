@@ -56,6 +56,7 @@ import es.rogertp.onda.core.model.BufferId
 import es.rogertp.onda.core.model.BufferKind
 import es.rogertp.onda.core.model.Catalog
 import es.rogertp.onda.core.model.ChatSummary
+import es.rogertp.onda.core.model.NetworkConfig
 import es.rogertp.onda.core.model.Settings
 import es.rogertp.onda.ui.chat.ChatActions
 import es.rogertp.onda.ui.chat.ChatScreen
@@ -205,6 +206,31 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
         }
     }
 
+    // Cambiar de red, como al elegir otro servidor en mIRC: se sale de las que estén en marcha y se entra en esta.
+    // Las otras siguen guardadas en «Redes»; se cae en Canales, que es donde se ve cómo va la conexión.
+    val switchTo = remember(engine) {
+        { id: String, name: String ->
+            val running = engine.networks.value.filter { it.wanted }
+            val left = running.filter { it.id != id }
+            if (left.isEmpty() && running.isNotEmpty()) {
+                scope.launch { snackbar.showSnackbar(context.getString(R.string.ya_estas_en, name)) }
+            } else {
+                engine.switchTo(id)
+                if (chatKey?.let { BufferId.parse(it)?.network } != id) chatKey = null
+                editor = null
+                profile = false
+                tab = HomeTab.CHANNELS
+                val text = when (left.size) {
+                    0 -> context.getString(R.string.red_cambiada, name)
+                    1 -> context.getString(R.string.red_cambiada_dejando, name, left[0].name)
+                    else -> context.getString(R.string.red_cambiada_dejando_varias, name)
+                }
+                scope.launch { snackbar.showSnackbar(text) }
+            }
+            Unit
+        }
+    }
+
     val gateNow by rememberUpdatedState(gate)
     val actions = remember(engine) {
         object : HomeActions {
@@ -228,6 +254,10 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
 
             override fun disconnect(network: String) {
                 engine.disconnect(network)
+            }
+
+            override fun switchNetwork(network: String) {
+                switchTo(network, engine.networks.value.firstOrNull { it.id == network }?.name ?: network)
             }
 
             override fun requestList(network: String) {
@@ -312,7 +342,7 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
             )
         }
         val editorPane: @Composable (String) -> Unit = { id ->
-            EditorPane(engine, config, id, onDone = { editor = null })
+            EditorPane(engine, config, id, onDone = { editor = null }, onCreated = { editor = null; switchTo(it.id, it.name) })
         }
         val profilePane: @Composable () -> Unit = { ProfileScreen(state, actions, onBack = { profile = false }) }
 
@@ -408,10 +438,10 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
         NetworkPickerSheet(
             onPick = { net ->
                 picking = false
+                // Si ya la tenías guardada se vuelve a ella; si no, se guarda y se entra.
                 val existing = config.networks.firstOrNull { it.host.equals(net.host, ignoreCase = true) }
-                if (existing != null) engine.connect(existing.id) else engine.saveNetwork(Catalog.config(net, config.networks.map { it.id }))
-                val text = context.getString(if (existing != null) R.string.red_ya_guardada else R.string.red_anadida, net.name)
-                scope.launch { snackbar.showSnackbar(text) }
+                val id = existing?.id ?: Catalog.config(net, config.networks.map { it.id }).also { engine.saveNetwork(it) }.id
+                switchTo(id, existing?.name ?: net.name)
             },
             onCustom = {
                 picking = false
@@ -468,14 +498,15 @@ private fun ChatPane(
 }
 
 @Composable
-private fun EditorPane(engine: ChatEngine, config: AppConfig, id: String, onDone: () -> Unit) {
+private fun EditorPane(engine: ChatEngine, config: AppConfig, id: String, onDone: () -> Unit, onCreated: (NetworkConfig) -> Unit) {
     val initial = remember(id) { config.networks.firstOrNull { it.id == id } }
     NetworkEditorScreen(
         initial = initial,
         takenIds = config.networks.map { it.id },
         onSave = {
             engine.saveNetwork(it)
-            onDone()
+            // Una red escrita a mano es, igual que una de la lista, la red a la que se cambia.
+            if (initial == null) onCreated(it) else onDone()
         },
         onBack = onDone,
         onDelete = if (initial == null) {

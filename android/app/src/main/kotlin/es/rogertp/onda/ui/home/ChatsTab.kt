@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -114,7 +115,7 @@ fun ChatsTab(
     var newChat by rememberSaveable { mutableStateOf(initialNewChat) }
     var options by remember { mutableStateOf<ChatSummary?>(null) }
     var networkSheet by rememberSaveable { mutableStateOf<String?>(null) }
-    val multi = state.configs.size > 1
+    val multi = state.shown.size > 1
 
     Column(modifier.fillMaxSize()) {
         TopAppBar(
@@ -128,7 +129,7 @@ fun ChatsTab(
                 }
             },
         )
-        for (n in state.networks) {
+        for (n in state.shown) {
             if (n.state != ConnState.CONNECTED) NetworkBanner(n, onClick = { networkSheet = n.id }, onConnect = { actions.connect(n.id) })
         }
         Box(Modifier.weight(1f)) {
@@ -190,7 +191,7 @@ fun ChatsTab(
     if (newChat) {
         NewChatSheet(
             channel = !privates,
-            networks = state.networks,
+            networks = state.shown,
             onGo = { network, target -> newChat = false; actions.newChat(network, target) },
             onExplore = { newChat = false; onExplore() },
             onDismiss = { newChat = false },
@@ -219,9 +220,13 @@ private fun EmptyArt(icon: ImageVector) {
 @Composable
 private fun NetworkBanner(n: NetworkStatus, onClick: () -> Unit, onConnect: () -> Unit) {
     val connecting = n.state == ConnState.CONNECTING
+    // Desconectada porque así se pidió: no es un fallo, y se queda así hasta que se pulse «Conectar».
+    val off = !connecting && !n.wanted
+    val colors = MaterialTheme.colorScheme
+    val content = if (connecting) colors.onSecondaryContainer else if (off) colors.onSurface else colors.onErrorContainer
     Surface(
-        color = if (connecting) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.errorContainer,
-        contentColor = if (connecting) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+        color = if (connecting) colors.secondaryContainer else if (off) colors.surfaceContainerHighest else colors.errorContainer,
+        contentColor = content,
         shape = MaterialTheme.shapes.large,
         onClick = onClick,
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth(),
@@ -235,6 +240,7 @@ private fun NetworkBanner(n: NetworkStatus, onClick: () -> Unit, onConnect: () -
                 Text(
                     when {
                         connecting -> stringResource(R.string.conectando_a, n.name)
+                        off -> stringResource(R.string.desconectado_de, n.name)
                         n.retryAt > 0 -> stringResource(R.string.reintentando, n.name)
                         else -> stringResource(R.string.red_desconectada, n.name)
                     },
@@ -245,7 +251,7 @@ private fun NetworkBanner(n: NetworkStatus, onClick: () -> Unit, onConnect: () -
             }
             if (!connecting) {
                 TextButton(onClick = onConnect) {
-                    Text(stringResource(if (n.retryAt > 0) R.string.reintentar_ya else R.string.conectar), color = MaterialTheme.colorScheme.onErrorContainer, fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(if (n.retryAt > 0) R.string.reintentar_ya else R.string.conectar), color = if (off) colors.primary else content, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -493,9 +499,13 @@ fun NetworkSheet(id: String, state: HomeState, actions: HomeActions, onDismiss: 
             dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text(stringResource(R.string.cancelar)) } },
         )
     } else {
+        // Con otra red en marcha, lo normal es cambiarse a esta (como en mIRC); estar en las dos a la vez también se puede.
+        val running = state.networks.filter { it.id != id && it.wanted }
         NetworkSheet(
             status = status,
             onConnect = { actions.connect(id) },
+            onSwitch = if (running.isEmpty()) null else ({ onDismiss(); actions.switchNetwork(id) }),
+            alsoLabel = if (running.size == 1) stringResource(R.string.conectar_tambien, running[0].name) else stringResource(R.string.conectar_tambien_varias),
             onDisconnect = { actions.disconnect(id) },
             onConsole = { onDismiss(); actions.openConsole(id) },
             onEdit = { onDismiss(); actions.editNetwork(id) },
@@ -512,6 +522,9 @@ fun NetworkSheet(
     status: NetworkStatus,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
+    /** Cambiarse a esta red dejando las demás; nulo si no hay ninguna otra en marcha (entonces basta «Conectar»). */
+    onSwitch: (() -> Unit)? = null,
+    alsoLabel: String = "",
     onConsole: () -> Unit,
     onEdit: () -> Unit,
     onRemove: () -> Unit,
@@ -527,6 +540,8 @@ fun NetworkSheet(
                     Text(networkStateText(status), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (status.error.isNotEmpty() && status.state != ConnState.CONNECTED) {
                         Text(status.error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    } else if (status.state == ConnState.DISCONNECTED && !status.wanted) {
+                        Text(stringResource(R.string.desconectada_explicacion), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -534,7 +549,12 @@ fun NetworkSheet(
             when (status.state) {
                 ConnState.CONNECTED -> SheetRow(Icons.Rounded.PowerSettingsNew, stringResource(R.string.desconectar), onDisconnect)
                 ConnState.CONNECTING -> SheetRow(Icons.Rounded.PowerSettingsNew, stringResource(R.string.dejar_de_intentar), onDisconnect)
-                ConnState.DISCONNECTED -> SheetRow(Icons.Rounded.Refresh, stringResource(R.string.conectar), onConnect)
+                ConnState.DISCONNECTED -> if (onSwitch != null) {
+                    SheetRow(Icons.Rounded.SwapHoriz, stringResource(R.string.cambiar_a_esta_red), onSwitch)
+                    SheetRow(Icons.Rounded.Add, alsoLabel, onConnect)
+                } else {
+                    SheetRow(Icons.Rounded.Refresh, stringResource(R.string.conectar), onConnect)
+                }
             }
             SheetRow(Icons.Rounded.Dns, stringResource(R.string.mensajes_del_servidor), onConsole)
             SheetRow(Icons.Rounded.Edit, stringResource(R.string.editar_red), onEdit)
@@ -547,5 +567,5 @@ fun NetworkSheet(
 fun networkStateText(n: NetworkStatus): String = when (n.state) {
     ConnState.CONNECTED -> if (n.nick.isNotEmpty()) stringResource(R.string.conectado_como, n.nick) else stringResource(R.string.conectado)
     ConnState.CONNECTING -> stringResource(R.string.conectando)
-    ConnState.DISCONNECTED -> stringResource(if (n.retryAt > 0) R.string.sin_conexion_reintentando else R.string.sin_conexion)
+    ConnState.DISCONNECTED -> stringResource(if (n.retryAt > 0) R.string.sin_conexion_reintentando else if (!n.wanted) R.string.desconectada else R.string.sin_conexion)
 }

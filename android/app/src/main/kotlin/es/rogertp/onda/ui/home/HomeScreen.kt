@@ -38,6 +38,7 @@ import es.rogertp.onda.core.model.BufferId
 import es.rogertp.onda.core.model.BufferKind
 import es.rogertp.onda.core.model.ChannelListState
 import es.rogertp.onda.core.model.ChatSummary
+import es.rogertp.onda.core.model.ConnState
 import es.rogertp.onda.core.model.NetworkConfig
 import es.rogertp.onda.core.model.NetworkStatus
 import es.rogertp.onda.core.model.Settings
@@ -74,7 +75,13 @@ data class HomeState(
     /** El ahorro de batería puede cortar la conexión con la pantalla apagada. */
     val batteryLimited: Boolean = false,
 ) {
-    val nick: String get() = networks.firstOrNull { it.nick.isNotEmpty() }?.nick ?: settings.nick
+    /**
+     * Las redes que están a la vista: todas menos las apartadas (las que se dejaron al pasar a otra). Son las que
+     * salen en las listas de chats, en «Explorar» y al abrir un chat nuevo; en «Redes» salen todas.
+     */
+    val shown: List<NetworkStatus> by lazy { networks.filter { !it.aside } }
+
+    val nick: String get() = (shown.firstOrNull { it.state == ConnState.CONNECTED && it.nick.isNotEmpty() } ?: shown.firstOrNull { it.nick.isNotEmpty() })?.nick ?: settings.nick
 
     /** Tus canales, siempre en el mismo orden (por red y nombre): así no cambian de sitio con cada mensaje. */
     val channels: List<ChatSummary> by lazy {
@@ -98,8 +105,12 @@ interface HomeActions {
     fun openChat(id: BufferId) {}
     fun newChat(network: String, target: String) {}
     fun openConsole(network: String) {}
+    /** Conecta esta red sin soltar las que ya estén en marcha. */
     fun connect(network: String) {}
     fun disconnect(network: String) {}
+
+    /** Cambia a esta red: sale de las que estén en marcha y entra en ella. */
+    fun switchNetwork(network: String) {}
     fun requestList(network: String) {}
     fun updateSettings(change: (Settings) -> Settings) {}
     fun setNick(nick: String) {}

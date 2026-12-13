@@ -269,6 +269,202 @@ class ChatEngineTest {
     }
 
     @Test
+    fun `desconectar a mano se recuerda al volver a abrir la app`() = test {
+        val first = connected()
+        first.disconnect("pruebas")
+        ircd.expect("la despedida") { it.startsWith("QUIT") }
+        first.networks.await { it.single().state == ConnState.DISCONNECTED && !it.single().wanted }
+        // Era la única red: sus chats siguen a la vista, para leerlos y poder volver a conectar.
+        assertFalse(first.networks.value.single().aside)
+        assertEquals(listOf("#general"), first.chats.value.map { it.title })
+        awaitFile(ChatEngine.STATE) { it.contains("\"off\":[\"pruebas\"]") }
+        first.shutdown()
+        val accepted = ircd.accepted.get()
+
+        // Otra sesión de la app: no conecta sola, ni al volver internet, ni al ponerla en primer plano.
+        val second = engine()
+        second.start()
+        second.loaded.await { it }
+        second.networkChanged(true)
+        second.resume()
+        kotlinx.coroutines.delay(500)
+        assertEquals(accepted, ircd.accepted.get())
+        val status = second.networks.value.single()
+        assertEquals(ConnState.DISCONNECTED, status.state)
+        assertFalse(status.wanted)
+        assertEquals(listOf("#general"), second.chats.value.map { it.title })
+
+        // Al pedirlo conecta y vuelve al canal, y eso también se recuerda.
+        second.connect("pruebas")
+        second.networks.await { it.single().state == ConnState.CONNECTED }
+        second.buffer(GENERAL).await { it!!.joined }
+        awaitFile(ChatEngine.STATE) { !it.contains("\"off\"") }
+        second.shutdown()
+        val third = engine()
+        third.start()
+        third.networks.await { it.singleOrNull()?.state == ConnState.CONNECTED }
+    }
+
+    /** El servidor tarda [delayMs] en atender la despedida de [session]; devuelve cuántas conexiones llevaba aceptadas al atenderla. */
+    private fun slowGoodbye(session: FakeIrcd.Session, delayMs: Long): java.util.concurrent.atomic.AtomicInteger {
+        val acceptedThen = java.util.concurrent.atomic.AtomicInteger(-1)
+        ircd.intercept = { s, line ->
+            if (s === session && line.startsWith("QUIT")) {
+                kotlin.concurrent.thread {
+                    Thread.sleep(delayMs)
+                    acceptedThen.set(ircd.accepted.get())
+                    ircd.taken.clear()
+                    s.close()
+                }
+                true
+            } else {
+                false
+            }
+        }
+        return acceptedThen
+    }
+
+    @Test
+    fun `volver a conectar nada mas desconectar espera a que termine la despedida`() = test {
+        val e = connected()
+        // El servidor tarda en atender la despedida (los de verdad frenan a quien acaba de mandar muchas órdenes)
+        // y, hasta entonces, sigue viendo el apodo ocupado.
+        ircd.taken.add("rogelio")
+        val released = slowGoodbye(ircd.session(), 800)
+        val accepted = ircd.accepted.get()
+        e.disconnect("pruebas")
+        e.networks.await { it.single().state == ConnState.DISCONNECTED }
+        e.connect("pruebas")
+        e.networks.await { it.single().state == ConnState.CONNECTING }
+        // Para quien mira la pantalla todo eso es inmediato: no ha esperado al servidor.
+        assertEquals(-1, released.get())
+
+        e.networks.await { it.single().state == ConnState.CONNECTED }
+        // La conexión nueva no se abrió hasta que el servidor soltó la anterior, así que se entra con el apodo
+        // de siempre, sin pasar por el de repuesto.
+        assertEquals(accepted, released.get())
+        assertEquals(accepted + 1, ircd.accepted.get())
+        assertEquals("rogelio", e.networks.value.single().nick)
+        assertTrue(ircd.received.none { it == "NICK rogelio_" })
+        e.buffer(GENERAL).await { it!!.joined && it.myNick == "rogelio" }
+
+        // Si se desconecta mientras se esperaba, ya no se llega a abrir otra conexión.
+        val again = slowGoodbye(ircd.session(), 300)
+        e.disconnect("pruebas")
+        e.connect("pruebas")
+        e.networks.await { it.single().state == ConnState.CONNECTING }
+        e.disconnect("pruebas")
+        e.networks.await { it.single().let { n -> n.state == ConnState.DISCONNECTED && !n.wanted } }
+        withTimeout(5000) { while (again.get() < 0) kotlinx.coroutines.delay(20) }
+        kotlinx.coroutines.delay(300)
+        assertEquals(accepted + 1, ircd.accepted.get())
+        assertEquals(ConnState.DISCONNECTED, e.networks.value.single().state)
+    }
+
+    private fun other() = NetworkConfig(id = "otra", name = "Otra", host = "127.0.0.1", port = ircd.port, tls = false, autojoin = listOf("#musica"))
+
+    /** Dos redes en marcha a la vez: «pruebas» con #general y «otra» con #musica. */
+    private suspend fun twoNetworks(): ChatEngine {
+        val e = connected()
+        e.saveNetwork(other())
+        e.networks.await { list -> list.size == 2 && list.all { it.state == ConnState.CONNECTED } }
+        e.buffer(MUSICA).await { it?.joined == true }
+        assertEquals(setOf("#general", "#musica"), e.chats.value.map { it.title }.toSet())
+        return e
+    }
+
+    private fun ChatEngine.status(id: String) = networks.value.first { it.id == id }
+
+    @Test
+    fun `cambiar de red sale de la anterior y la deja guardada pero apartada`() = test {
+        val first = twoNetworks()
+
+        // Como al elegir otro servidor en mIRC: se despide de la que estaba y solo queda la elegida.
+        first.switchTo("otra")
+        ircd.expect("la despedida de la red anterior") { it.startsWith("QUIT") }
+        first.networks.await { list -> list.first { it.id == "pruebas" }.let { it.state == ConnState.DISCONNECTED && !it.wanted && it.aside } }
+        assertEquals(ConnState.CONNECTED, first.status("otra").state)
+        assertFalse(first.status("otra").aside)
+        first.chats.await { list -> list.map { it.title } == listOf("#musica") }
+        assertEquals(2, first.config.value.networks.size)
+        awaitFile(ChatEngine.STATE) { it.contains("\"off\":[\"pruebas\"]") && it.contains("\"aside\":[\"pruebas\"]") }
+        first.shutdown()
+        val accepted = ircd.accepted.get()
+
+        // Al volver a abrir la app solo conecta la red en la que se estaba.
+        val second = engine()
+        second.start()
+        second.networks.await { list -> list.firstOrNull { it.id == "otra" }?.state == ConnState.CONNECTED }
+        second.buffer(MUSICA).await { it?.joined == true }
+        kotlinx.coroutines.delay(300)
+        assertEquals(accepted + 1, ircd.accepted.get())
+        assertTrue(second.status("pruebas").let { it.aside && !it.wanted && it.state == ConnState.DISCONNECTED })
+        assertEquals(listOf("#musica"), second.chats.value.map { it.title })
+
+        // Volver a la primera: sale de la otra y entra de nuevo en sus canales.
+        second.switchTo("pruebas")
+        ircd.expect("la despedida de la otra") { it.startsWith("QUIT") }
+        second.buffer(GENERAL).await { it?.joined == true }
+        second.networks.await { list -> list.first { it.id == "otra" }.let { it.state == ConnState.DISCONNECTED && it.aside } }
+        second.chats.await { list -> list.map { it.title } == listOf("#general") }
+
+        // «Conectar también»: las dos a la vez y las dos a la vista.
+        second.connect("otra")
+        second.buffer(MUSICA).await { it?.joined == true }
+        second.chats.await { list -> list.map { it.title }.toSet() == setOf("#general", "#musica") }
+        assertTrue(second.networks.value.all { it.wanted && !it.aside })
+
+        // Desconectar una mientras la otra sigue: se aparta. Desconectar la última: sus chats se quedan a la vista.
+        second.disconnect("otra")
+        second.chats.await { list -> list.map { it.title } == listOf("#general") }
+        second.disconnect("pruebas")
+        second.networks.await { list -> list.all { it.state == ConnState.DISCONNECTED && !it.wanted } }
+        assertFalse(second.status("pruebas").aside)
+        assertTrue(second.status("otra").aside)
+        assertEquals(listOf("#general"), second.chats.value.map { it.title })
+
+        // Volver a conectar la que se ve no trae de vuelta la apartada.
+        second.connect("pruebas")
+        second.buffer(GENERAL).await { it?.joined == true }
+        assertEquals(listOf("#general"), second.chats.value.map { it.title })
+        assertTrue(second.status("otra").let { it.aside && !it.wanted })
+
+        // Si se elimina la red en la que se estaba, se enseña lo que queda (sin conectarlo).
+        second.removeNetwork("pruebas")
+        second.networks.await { it.size == 1 }
+        second.chats.await { list -> list.map { it.title } == listOf("#musica") }
+        assertTrue(second.status("otra").let { !it.aside && !it.wanted })
+    }
+
+    @Test
+    fun `desconectar todo deja a la vista las redes que estaban en marcha`() = test {
+        val first = twoNetworks()
+        first.disconnectAll()
+        first.networks.await { list -> list.all { it.state == ConnState.DISCONNECTED && !it.wanted } }
+        assertTrue(first.networks.value.none { it.aside })
+        assertEquals(setOf("#general", "#musica"), first.chats.value.map { it.title }.toSet())
+        awaitFile(ChatEngine.STATE) { it.contains("\"off\":[\"pruebas\",\"otra\"]") && !it.contains("\"aside\"") }
+        first.shutdown()
+        val accepted = ircd.accepted.get()
+
+        val second = engine()
+        second.start()
+        second.loaded.await { it }
+        kotlinx.coroutines.delay(400)
+        assertEquals(accepted, ircd.accepted.get())
+        assertEquals(setOf("#general", "#musica"), second.chats.value.map { it.title }.toSet())
+        assertTrue(second.networks.value.none { it.wanted || it.aside })
+
+        // La orden /quit de toda la vida también se recuerda.
+        second.connect("pruebas")
+        second.buffer(GENERAL).await { it?.joined == true }
+        second.send(GENERAL, "/quit hasta mañana")
+        ircd.expect("la despedida") { it == "QUIT :hasta mañana" }
+        second.networks.await { list -> list.first { it.id == "pruebas" }.let { it.state == ConnState.DISCONNECTED && !it.wanted } }
+        awaitFile(ChatEngine.STATE) { it.contains("\"pruebas\"") && it.contains("\"off\"") }
+    }
+
+    @Test
     fun `apodo ocupado, cuenta y servidor sordo`() = test {
         ircd.taken.add("rogelio")
         val e = connected(network().copy(saslAccount = "cuenta", saslPassword = "secreto"))
@@ -585,6 +781,7 @@ class ChatEngineTest {
 
     companion object {
         val GENERAL = BufferId.of("pruebas", "#general")
+        val MUSICA = BufferId.of("otra", "#musica")
         val STATUS = BufferId.status("pruebas")
     }
 }

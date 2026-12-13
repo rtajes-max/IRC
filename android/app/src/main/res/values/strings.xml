@@ -206,6 +206,13 @@
     <string name="conectando">Conectando…</string>
     <string name="sin_conexion">Sin conexión</string>
     <string name="sin_conexion_reintentando">Sin conexión · reintentando</string>
+    <string name="desconectada">Desconectada</string>
+    <string name="estado_desconectado">Desconectado</string>
+    <string name="desconectada_explicacion">Seguirá así hasta que la conectes tú.</string>
+    <string name="desconectado_de">Estás desconectado de %1$s</string>
+    <string name="cambiar_a_esta_red">Cambiar a esta red</string>
+    <string name="conectar_tambien">Conectar sin salir de %1$s</string>
+    <string name="conectar_tambien_varias">Conectar sin salir de las demás</string>
 
     <!-- Explorar -->
     <string name="buscar_canales">Buscar canales</string>
@@ -214,6 +221,7 @@
     <string name="sin_redes_explicacion">Añade una red para ver sus canales.</string>
     <string name="explorar_sin_conexion">Sin conexión con %1$s</string>
     <string name="explorar_sin_conexion_explicacion">Los canales aparecerán en cuanto vuelva la conexión.</string>
+    <string name="explorar_desconectado_explicacion">Conecta para ver sus canales.</string>
     <string name="lista_error">No se ha podido pedir la lista</string>
     <string name="reintentar">Reintentar</string>
     <string name="pidiendo_canales">Pidiendo la lista de canales…</string>
@@ -240,8 +248,9 @@
     <string name="mensaje_ausencia">Mensaje de ausencia</string>
     <string name="mensaje_ausencia_explicacion">Lo verá quien te escriba</string>
     <string name="redes">Redes</string>
-    <string name="anadir_otra_red">Añadir otra red</string>
-    <string name="anadir_otra_red_explicacion">Elige una de la lista o escribe los datos de la tuya.</string>
+    <string name="anadir_red_explicacion">Elige una de la lista o escribe los datos de la tuya.</string>
+    <string name="cambiar_de_red">Cambiar de red</string>
+    <string name="cambiar_de_red_explicacion">Elige otra de la lista o escribe los datos de la tuya.</string>
 
     <!-- Tu perfil -->
     <string name="tu_perfil">Tu perfil</string>
@@ -316,6 +325,8 @@
     <string name="avisos_apagados_explicacion">Toca aquí para que Onda pueda avisarte.</string>
     <string name="limite_bateria">Quitar el límite de batería</string>
     <string name="limite_bateria_explicacion">Así Android no corta el chat con la pantalla apagada.</string>
-    <string name="red_anadida">Red añadida: conectando con %1$s…</string>
-    <string name="red_ya_guardada">Ya tenías %1$s: conectando…</string>
+    <string name="red_cambiada">Conectando con %1$s…</string>
+    <string name="red_cambiada_dejando">Has cambiado a %1$s. %2$s sigue guardada en tus redes.</string>
+    <string name="red_cambiada_dejando_varias">Has cambiado a %1$s. Las demás siguen guardadas en tus redes.</string>
+    <string name="ya_estas_en">Ya estás en %1$s.</string>
 </resources>

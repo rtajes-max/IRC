@@ -19,7 +19,8 @@ class NotificationReceiver : BroadcastReceiver() {
                 engine.markRead(id)
             }
             Notifier.ACTION_READ -> Notifier.chatOf(intent)?.let { engine.markRead(it) }
-            Notifier.ACTION_DISCONNECT -> for (n in engine.networks.value) engine.disconnect(n.id)
+            // Se queda desconectado, también al volver a abrir la app, hasta que se pulse «Conectar».
+            Notifier.ACTION_DISCONNECT -> engine.disconnectAll()
         }
     }
 }

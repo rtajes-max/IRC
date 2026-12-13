@@ -3,6 +3,7 @@ package es.rogertp.onda
 import android.app.NotificationManager
 import android.content.Context
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertTextContains
@@ -25,11 +26,14 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
+import es.rogertp.onda.core.engine.ChatEngine
 import es.rogertp.onda.core.engine.FakeIrcd
+import es.rogertp.onda.core.engine.FileStorage
 import es.rogertp.onda.core.model.BufferId
 import es.rogertp.onda.core.model.ConnState
 import es.rogertp.onda.core.net.SocketTransports
 import es.rogertp.onda.core.net.TransportFactory
+import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,6 +59,9 @@ class PruebaApp : OndaApp() {
     override fun transports(): TransportFactory = TransportFactory { _, _, _, _, timeout ->
         SocketTransports.open("127.0.0.1", ircd.port, false, false, timeout)
     }
+
+    /** Las mismas conexiones de mentira, para montar otro motor como haría la app al arrancar de nuevo. */
+    fun transportsForTest(): TransportFactory = transports()
 
     companion object {
         lateinit var ircd: FakeIrcd
@@ -107,6 +114,11 @@ class AppTest {
         espera("la conexión") { app.engine.networks.value.firstOrNull()?.state == ConnState.CONNECTED }
         espera("el canal en la lista") { hay("#general") }
         espera("la gente del canal") { app.engine.buffer(general).value?.users?.size == 5 }
+    }
+
+    /** Cierra la hoja que haya abierta, como al arrastrarla hacia abajo. */
+    private fun cerrarHoja() {
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
     }
 
     /** El botón «atrás» del móvil. */
@@ -360,46 +372,113 @@ class AppTest {
     }
 
     @Test
-    fun `tu perfil - cambiar de red con la lista de redes conocidas`() {
+    fun `cambiar de red como en mIRC y volver a la anterior`() {
         entrar()
         val hispano = "IRC-Hispano / Chat Hispano"
+        fun red(id: String) = app.engine.networks.value.first { it.id == id }
+        fun otra() = app.engine.networks.value.first { it.id != "rogernet" }
 
-        // 1. Desde tu círculo se llega también a las redes: «Añadir otra red» abre la lista de las conocidas.
+        // 1. Desde tu círculo: «Tu perfil» → «Cambiar de red» abre la lista de redes conocidas.
         compose.onNodeWithTag("tab-me").performClick()
         espera("la pestaña Yo") { hayTag("perfil") }
         compose.onNodeWithTag("perfil").performClick()
-        espera("la pantalla del perfil") { hay("Tu perfil") && hayTag("anadir-red") }
+        espera("la pantalla del perfil") { hay("Tu perfil") && hay("Cambiar de red") }
         compose.onNodeWithTag("anadir-red").performScrollTo().performClick()
         espera("la lista de redes") { hay("Elige una red") && hay("Libera.Chat") }
 
-        // 2. Se busca por nombre y se toca: queda guardada y conecta sola, sin soltar la que ya había.
+        // 2. Se busca por nombre y se toca: sale de la red en la que estaba y entra en la elegida.
         compose.onNodeWithText("Buscar por nombre o idioma").performTextInput("hispano")
         espera("la búsqueda") { hay(hispano) && !hay("Libera.Chat") }
         captura("11-elegir-red")
         compose.onNodeWithText(hispano).performClick()
-        espera("la red nueva guardada") { app.engine.config.value.networks.map { it.name } == listOf("RogerNet", hispano) }
-        espera("el aviso de que está conectando") { hay("Red añadida: conectando con $hispano") }
-        espera("las dos redes conectadas") { app.engine.networks.value.size == 2 && app.engine.networks.value.all { it.state == ConnState.CONNECTED } }
-        assertEquals(2, ircd.sessions.count { it.welcomed })
-        espera("las dos en la lista de redes") { hay("RogerNet") && hay(hispano) }
-        captura("12-perfil-dos-redes")
-        espera("el aviso retirado", 15000) { !hay("Red añadida") }
+        ircd.expect("la despedida de la red anterior") { it.startsWith("QUIT") }
+        espera("solo la red nueva en marcha") {
+            app.engine.networks.value.size == 2 && red("rogernet").let { !it.wanted && it.aside && it.state == ConnState.DISCONNECTED } && otra().state == ConnState.CONNECTED
+        }
+        // Cae en Canales, ya sin los de la red anterior, y cuenta qué ha sido de ella.
+        espera("los canales de la red nueva: ninguno todavía") { hayTag("canales-vacio") && !hay("#general") }
+        espera("el aviso del cambio") { hay("Has cambiado a $hispano. RogerNet sigue guardada en tus redes.") }
+        captura("12-red-cambiada")
+        espera("el aviso retirado", 15000) { !hay("Has cambiado a") }
 
-        // 3. Para dejar la anterior: tocarla → «Eliminar esta red». Pregunta antes, y se despide del servidor.
+        // 3. La anterior sigue en «Redes», desconectada. Al tocarla: volver a ella, o estar en las dos.
+        compose.onNodeWithTag("tab-me").performClick()
+        espera("las dos redes en Yo") { hay("RogerNet") && hay(hispano) && hay("Desconectada") }
         compose.onNodeWithText("RogerNet").performScrollTo().performClick()
-        espera("la ficha de la red") { hay("Eliminar esta red") }
+        espera("la ficha de la red que se dejó") { hay("Cambiar a esta red") && hay("Conectar sin salir de $hispano") }
+        captura("13-volver-a-la-red")
+        compose.onNodeWithText("Cambiar a esta red").performClick()
+        ircd.expect("la despedida de la otra") { it.startsWith("QUIT") }
+        espera("de vuelta en la primera, con su canal") { hayTag("canales") && hay("#general") && app.engine.buffer(general).value?.joined == true }
+        assertTrue(otra().let { it.aside && !it.wanted })
+        espera("el aviso retirado", 15000) { !hay("Has cambiado a") }
+
+        // 4. «Conectar sin salir de…»: las dos a la vez.
+        compose.onNodeWithTag("tab-me").performClick()
+        espera("las redes en Yo") { hay(hispano) }
+        compose.onNodeWithText(hispano).performScrollTo().performClick()
+        espera("la ficha de la otra red") { hay("Conectar sin salir de RogerNet") }
+        compose.onNodeWithText("Conectar sin salir de RogerNet").performClick()
+        espera("las dos en marcha y a la vista") { app.engine.networks.value.all { it.state == ConnState.CONNECTED && !it.aside } }
+        assertEquals(2, ircd.sessions.count { it.welcomed })
+
+        // 5. Y para quitar una del todo, «Eliminar esta red»: pregunta antes y se despide del servidor.
+        espera("la ficha, ya conectada") { hay("Eliminar esta red") && hay("Desconectar") }
         compose.onNodeWithText("Eliminar esta red").performClick()
-        espera("la pregunta antes de eliminar") { hay("¿Eliminar RogerNet?") }
-        captura("13-eliminar-red")
+        espera("la pregunta antes de eliminar") { hay("¿Eliminar $hispano?") }
         compose.onNodeWithText("Eliminar").performClick()
         ircd.expect("la despedida de la red eliminada") { it.startsWith("QUIT") }
-        espera("solo queda la red nueva") { app.engine.config.value.networks.map { it.name } == listOf(hispano) && !hay("RogerNet") }
+        espera("solo queda la primera") { app.engine.config.value.networks.map { it.name } == listOf("RogerNet") && !hay(hispano) }
         assertEquals(ConnState.CONNECTED, app.engine.networks.value.single().state)
+    }
 
-        // 4. Sus canales se han ido con ella.
-        compose.onNodeWithContentDescription("Volver").performClick()
-        espera("de vuelta en Yo") { hayTag("perfil") }
+    @Test
+    fun `desconectar se queda desconectado hasta pulsar conectar`() {
+        entrar()
+        fun red() = app.engine.networks.value.single()
+
+        // 1. «Yo» → la red → «Desconectar»: se despide, y la ficha avisa de que seguirá así.
+        compose.onNodeWithTag("tab-me").performClick()
+        espera("la pestaña Yo") { hayTag("perfil") && hay("RogerNet") }
+        compose.onNodeWithText("RogerNet").performScrollTo().performClick()
+        espera("la ficha de la red") { hay("Desconectar") }
+        compose.onNodeWithText("Desconectar").performClick()
+        ircd.expect("la despedida") { it.startsWith("QUIT") }
+        espera("la ficha, ya desconectada") { hay("Seguirá así hasta que la conectes tú.") && hay("Conectar") }
+        captura("14-red-desconectada")
+        cerrarHoja()
+        espera("la ficha cerrada") { !hay("Seguirá así hasta que la conectes tú.") }
+
+        // 2. En Canales lo dice sin alarmas y con el botón para volver; los chats siguen ahí para leerlos.
         compose.onNodeWithTag("tab-channels").performClick()
-        espera("ningún canal de la red eliminada") { hayTag("canales-vacio") && !hay("#general") }
+        espera("el aviso de que está desconectado") { hay("Estás desconectado de RogerNet") && hay("#general") }
+        captura("15-canales-desconectado")
+
+        // 3. No vuelve a conectar sola: ni al volver a la app, ni al recuperar internet…
+        val conexiones = ircd.accepted.get()
+        compose.activityRule.scenario.recreate()
+        app.engine.resume()
+        app.engine.networkChanged(true)
+        espera("los canales tras volver") { hay("Estás desconectado de RogerNet") }
+        // …ni cuando Android cierra la app del todo y se abre de nuevo: otro motor que lee lo guardado en el móvil.
+        val guardado = FileStorage(File(app.filesDir, "onda"))
+        espera("guardado en el móvil") { guardado.read("estado.json")?.contains("\"off\":[\"rogernet\"]") == true }
+        val otro = ChatEngine(guardado, app.transportsForTest())
+        try {
+            otro.start()
+            espera("lo guardado, leído por el otro motor") { otro.loaded.value }
+            Thread.sleep(400)
+            assertEquals(ConnState.DISCONNECTED, otro.networks.value.single().state)
+            assertFalse(otro.networks.value.single().wanted)
+        } finally {
+            otro.shutdown()
+        }
+        assertEquals(conexiones, ircd.accepted.get())
+        assertEquals(ConnState.DISCONNECTED, red().state)
+
+        // 4. «Conectar» en el aviso: vuelve a entrar en la red y en su canal.
+        compose.onNodeWithText("Conectar").performClick()
+        espera("conectado otra vez") { red().state == ConnState.CONNECTED && app.engine.buffer(general).value?.joined == true }
+        espera("sin el aviso") { !hay("Estás desconectado de RogerNet") }
     }
 }

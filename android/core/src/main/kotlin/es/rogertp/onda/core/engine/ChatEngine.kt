@@ -84,6 +84,10 @@ internal data class SavedState(
     val queries: Map<String, List<String>> = emptyMap(),
     /** Hora de la última línea leída de cada chat. */
     val lastRead: Map<String, Long> = emptyMap(),
+    /** Redes que el usuario ha desconectado a mano: no conectan solas hasta que lo pida. */
+    val off: List<String> = emptyList(),
+    /** Redes apartadas (se dejaron al pasar a otra): siguen guardadas, pero sus chats no salen en las listas. */
+    val aside: List<String> = emptyList(),
 )
 
 @Serializable
@@ -148,6 +152,18 @@ class ChatEngine(
         var client: IrcClient? = null
         var state = ConnState.DISCONNECTED
         var wanted = false
+
+        /** Desconectada a mano: no vuelve a conectar sola (tampoco al abrir la app) hasta que el usuario lo pida. */
+        var off = false
+
+        /** Apartada: se dejó al pasar a otra red. Sigue guardada, pero sus chats no salen en las listas hasta volver a ella. */
+        var aside = false
+
+        /**
+         * La conexión anterior, que todavía se está despidiendo. Hasta que termine no se abre otra: el servidor seguiría
+         * viendo el apodo ocupado y habría que entrar con el de repuesto.
+         */
+        var leaving: IrcClient? = null
         var attempts = 0
         var retryJob: Job? = null
         var retryAt = 0L
@@ -228,9 +244,10 @@ class ChatEngine(
         saved = storage.read(STATE)?.let { runCatching { json.decodeFromString<SavedState>(it) }.getOrNull() } ?: SavedState()
         _config.value = cfg
         for (n in cfg.networks) addNet(n)
+        showSomething()
         flush()
         _loaded.value = true
-        if (cfg.onboarded) for (net in nets.values) if (net.config.autoconnect) connectNet(net)
+        if (cfg.onboarded) for (net in nets.values) if (net.config.autoconnect && !net.off) connectNet(net)
         scope.launch {
             while (true) {
                 delay(tick)
@@ -300,7 +317,7 @@ class ChatEngine(
         val net = nets[fixed.id]
         if (net == null) {
             val created = addNet(fixed)
-            if (fixed.autoconnect) connectNet(created)
+            if (fixed.autoconnect) turnOn(created)
         } else {
             val reconnect = old == null || old.host != fixed.host || old.port != fixed.port || old.tls != fixed.tls || old.password != fixed.password ||
                 old.saslAccount != fixed.saslAccount || old.saslPassword != fixed.saslPassword || old.allowInvalidCert != fixed.allowInvalidCert || old.nick != fixed.nick
@@ -329,6 +346,7 @@ class ChatEngine(
         val cfg = _config.value
         setConfig(cfg.copy(networks = cfg.networks.filter { it.id != id }))
         saved = saved.copy(queries = saved.queries - id, lastRead = saved.lastRead.filterKeys { BufferId.parse(it)?.network != id })
+        showSomething()
         stateChanged()
         _lists.value = _lists.value - id
         onDisk { storage.deleteNetwork(id) }
@@ -336,18 +354,36 @@ class ChatEngine(
         chatsDirty = true
     }
 
-    fun connect(network: String) = post { nets[network]?.let { connectNet(it) } }
+    /** Conecta una red, sin soltar las que ya estén en marcha. */
+    fun connect(network: String) = post { nets[network]?.let { turnOn(it) } }
 
-    fun disconnect(network: String) = post {
+    /** Desconecta una red. Se queda así, también al volver a abrir la app, hasta que se pida conectarla. */
+    fun disconnect(network: String) = post { nets[network]?.let { turnOff(it, settings.quitMessage) } }
+
+    /** Desconecta todo lo que esté en marcha (el botón del aviso permanente). Al volver, se ve todo como estaba. */
+    fun disconnectAll() = post {
+        val running = nets.values.filter { it.wanted || it.client != null }
+        if (running.isEmpty()) return@post
+        for (net in running) {
+            net.off = true
+            net.aside = false
+            stop(net, settings.quitMessage)
+        }
+        powerChanged()
+    }
+
+    /**
+     * Cambia de red, como al elegir otro servidor en mIRC: sale de las que estén en marcha y entra en esta.
+     * Las demás siguen guardadas (con sus canales y su historial), pero apartadas hasta que se vuelva a ellas.
+     */
+    fun switchTo(network: String) = post {
         val net = nets[network] ?: return@post
-        net.wanted = false
-        net.retryJob?.cancel()
-        net.retryJob = null
-        net.retryAt = 0
-        net.error = ""
-        val c = net.client
-        if (c != null) c.quit(settings.quitMessage) else net.state = ConnState.DISCONNECTED
-        netsDirty = true
+        for (other in nets.values) {
+            if (other === net) continue
+            if (other.wanted || other.client != null) stop(other, settings.quitMessage)
+            setAside(other)
+        }
+        turnOn(net)
     }
 
     /** El móvil ha ganado o perdido la conexión a internet (o ha cambiado de red). */
@@ -584,7 +620,7 @@ class ChatEngine(
             if (q.isNotEmpty()) queries[net.id] = q
             for (b in net.buffers.values) if (b.lastRead > 0 && b.kind != BufferKind.STATUS) lastRead[b.id.toString()] = b.lastRead
         }
-        saved = SavedState(queries, lastRead)
+        saved = SavedState(queries, lastRead, off = nets.values.filter { it.off }.map { it.id }, aside = nets.values.filter { it.aside }.map { it.id })
         val text = json.encodeToString(SavedState.serializer(), saved)
         onDisk { storage.write(STATE, text) }
     }
@@ -620,7 +656,7 @@ class ChatEngine(
         }
         if (chatsDirty) {
             chatsDirty = false
-            _chats.value = nets.values.flatMap { net -> net.buffers.values.filter { it.kind != BufferKind.STATUS }.map { summary(it) } }
+            _chats.value = nets.values.filter { !it.aside }.flatMap { net -> net.buffers.values.filter { it.kind != BufferKind.STATUS }.map { summary(it) } }
                 .sortedByDescending { maxOf(it.lastTime, sortTimes[it.id] ?: 0L) }
         }
         if (netsDirty) {
@@ -637,6 +673,7 @@ class ChatEngine(
                     error = net.error,
                     hasHistory = net.client?.let { it.has("draft/chathistory") || it.has("chathistory") } ?: false,
                     wanted = net.wanted,
+                    aside = net.aside,
                     pendingNick = net.regain,
                 )
             }
@@ -721,6 +758,8 @@ class ChatEngine(
     private fun addNet(config: NetworkConfig): Net {
         val net = Net(config)
         nets[config.id] = net
+        net.aside = config.id in saved.aside
+        net.off = net.aside || config.id in saved.off
         net.nick = config.nick.ifEmpty { settings.nick }
         buf(net, config.name, BufferKind.STATUS)
         for (entry in config.autojoin) buf(net, entry.substringBefore(' '), BufferKind.CHANNEL)
@@ -901,13 +940,93 @@ class ChatEngine(
 
     // ───────────────────────── Conexiones ─────────────────────────
 
+    /** El usuario pide esta red (o hace algo que lo implica, como entrar en uno de sus canales). */
+    private fun turnOn(net: Net) {
+        // Con una red en marcha, las que están paradas dejan de estar a la vista: siguen guardadas en «Redes».
+        for (other in nets.values) if (other !== net && !other.wanted) setAside(other)
+        connectNet(net)
+        powerChanged()
+    }
+
+    /** Aparta una red: deja de estar a la vista y, como se ha dejado a propósito, tampoco conectará sola al abrir la app. */
+    private fun setAside(net: Net) {
+        net.aside = true
+        net.off = true
+    }
+
+    /** El usuario desconecta esta red: no volverá a conectar sola. */
+    private fun turnOff(net: Net, message: String) {
+        net.off = true
+        // Si era la única en marcha, sus chats siguen a la vista (para leerlos y volver a conectar); si no, se aparta.
+        net.aside = nets.values.any { it !== net && it.wanted }
+        stop(net, message)
+        powerChanged()
+    }
+
+    private fun stop(net: Net, message: String) {
+        net.wanted = false
+        net.retryJob?.cancel()
+        net.retryJob = null
+        net.retryAt = 0
+        net.error = ""
+        if (drop(net, message)) console(net, "Desconectado de ${net.config.name}.")
+        net.state = ConnState.DISCONNECTED
+    }
+
+    /**
+     * Suelta la conexión de la red despidiéndose del servidor. La red se queda sin conexión al momento (el estado no
+     * espera a que el servidor cierre); la conexión vieja termina de despedirse por su cuenta, y [connectNet] espera
+     * a que acabe antes de abrir otra.
+     */
+    private fun drop(net: Net, message: String): Boolean {
+        val c = net.client ?: return false
+        net.client = null
+        net.state = ConnState.DISCONNECTED
+        net.leaving = c
+        c.quit(message)
+        offline(net)
+        return true
+    }
+
+    /** Lo que se ha dejado encendido o apagado se guarda al momento: tiene que sobrevivir a que Android cierre la app. */
+    private fun powerChanged() {
+        saveState()
+        netsDirty = true
+        chatsDirty = true
+    }
+
+    /** Que no se quede todo apartado (al quitar la red en la que se estaba, por ejemplo): entonces se enseña lo que hay. */
+    private fun showSomething() {
+        if (nets.isEmpty() || nets.values.any { !it.aside }) return
+        for (net in nets.values) net.aside = false
+        netsDirty = true
+        chatsDirty = true
+    }
+
     private fun connectNet(net: Net, resetBackoff: Boolean = true) {
         net.wanted = true
+        // Una red en marcha ni está apagada ni apartada.
+        if (net.off || net.aside) {
+            net.off = false
+            net.aside = false
+            chatsDirty = true
+            stateChanged()
+        }
         if (resetBackoff) net.attempts = 0
         net.retryJob?.cancel()
         net.retryJob = null
         net.retryAt = 0
         if (net.client != null) return
+        if (net.leaving?.closed == false) {
+            // La conexión anterior aún se está despidiendo (como mucho, segundo y medio): se conecta en cuanto acabe.
+            if (net.state != ConnState.CONNECTING) {
+                net.state = ConnState.CONNECTING
+                netsDirty = true
+                for (b in net.buffers.values) touch(b)
+            }
+            return
+        }
+        net.leaving = null
         val nick = net.config.nick.ifEmpty { settings.nick }.ifEmpty { "Onda" + Random.nextInt(1000, 9999) }
         net.nick = nick
         net.state = ConnState.CONNECTING
@@ -923,11 +1042,7 @@ class ChatEngine(
 
     /** Corta la conexión de una red y la abre de nuevo (han cambiado sus datos o la identidad). */
     private fun restart(net: Net) {
-        net.client?.let { c ->
-            net.client = null
-            c.quit(settings.quitMessage)
-            offline(net)
-        }
+        drop(net, settings.quitMessage)
         net.state = ConnState.DISCONNECTED
         connectNet(net)
     }
@@ -1043,6 +1158,12 @@ class ChatEngine(
         override fun onBatch(client: IrcClient) = flush()
 
         override fun onClosed(client: IrcClient, reason: String, error: Boolean) {
+            if (net.leaving === client) {
+                // La conexión anterior ha terminado de despedirse: si se estaba esperando para abrir otra, ya se puede.
+                net.leaving = null
+                if (net.wanted && net.client == null && net.state == ConnState.CONNECTING && nets[net.id] === net) connectNet(net, resetBackoff = false)
+                return
+            }
             if (net.client !== client) return
             net.client = null
             net.state = ConnState.DISCONNECTED
@@ -1142,7 +1263,7 @@ class ChatEngine(
                 c.send(Irc.format("JOIN", if (key.isEmpty()) listOf(name) else listOf(name, key)))
             }
         } else if (!net.wanted) {
-            connectNet(net)
+            turnOn(net)
         }
         touch(b)
         if (open) _events.tryEmit(EngineEvent.OpenChat(b.id))
@@ -1908,14 +2029,7 @@ class ChatEngine(
                 askList(net)
                 info(b, "Pidiendo la lista de canales: la verás en «Explorar».")
             }
-            "quit", "disconnect" -> {
-                net.wanted = false
-                net.retryJob?.cancel()
-                net.retryJob = null
-                net.retryAt = 0
-                net.client?.quit(args.ifEmpty { settings.quitMessage })
-                netsDirty = true
-            }
+            "quit", "disconnect" -> turnOff(net, args.ifEmpty { settings.quitMessage })
             "raw", "quote" -> if (args.isEmpty()) usage("/raw ORDEN parámetros") else server(args)
             else -> server(if (args.isEmpty()) name.uppercase() else "${name.uppercase()} $args")
         }

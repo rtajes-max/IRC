@@ -19,6 +19,9 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
     val port: Int get() = server.localPort
     val sessions = CopyOnWriteArrayList<Session>()
 
+    /** Conexiones aceptadas desde que arrancó (las sesiones cerradas salen de [sessions]; esta cuenta no baja). */
+    val accepted = java.util.concurrent.atomic.AtomicInteger()
+
     /** Todo lo recibido de los clientes, para comprobarlo. */
     val received = LinkedBlockingQueue<String>()
 
@@ -198,6 +201,7 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
             try {
                 while (true) {
                     val socket = server.accept()
+                    accepted.incrementAndGet()
                     val session = Session(socket)
                     sessions.add(session)
                     thread(isDaemon = true) { session.run() }

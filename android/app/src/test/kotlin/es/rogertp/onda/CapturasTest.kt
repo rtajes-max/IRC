@@ -12,6 +12,7 @@ import es.rogertp.onda.ui.chat.ChatSheet
 import es.rogertp.onda.ui.chat.NoChatActions
 import es.rogertp.onda.ui.home.HomeScreen
 import es.rogertp.onda.ui.home.HomeTab
+import es.rogertp.onda.ui.home.NetworkSheet
 import es.rogertp.onda.ui.home.NoHomeActions
 import es.rogertp.onda.ui.profile.ProfileField
 import es.rogertp.onda.ui.profile.ProfileScreen
@@ -110,4 +111,16 @@ class CapturasTest {
 
     @Test
     fun yo() = captura("yo") { HomeScreen(Muestras.inicio, NoHomeActions, HomeTab.ME, {}) }
+
+    @Test
+    fun yoDosRedes() = captura("yo-dos-redes") { HomeScreen(Muestras.inicioDosRedes, NoHomeActions, HomeTab.ME, {}) }
+
+    @Test
+    fun redApartada() = captura("red-apartada") {
+        HomeScreen(Muestras.inicioDosRedes, NoHomeActions, HomeTab.ME, {})
+        NetworkSheet("chatzona", Muestras.inicioDosRedes, NoHomeActions, onDismiss = {})
+    }
+
+    @Test
+    fun canalesDesconectado() = captura("canales-desconectado") { HomeScreen(Muestras.inicioDesconectado, NoHomeActions, HomeTab.CHANNELS, {}) }
 }

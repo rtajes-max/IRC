@@ -63,9 +63,9 @@ private const val MAX_SHOWN = 300
 fun ExploreTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier) {
     var chosen by rememberSaveable { mutableStateOf<String?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
-    val network = state.networks.firstOrNull { it.id == chosen }
-        ?: state.networks.firstOrNull { it.state == ConnState.CONNECTED }
-        ?: state.networks.firstOrNull()
+    val network = state.shown.firstOrNull { it.id == chosen }
+        ?: state.shown.firstOrNull { it.state == ConnState.CONNECTED }
+        ?: state.shown.firstOrNull()
     val list = network?.let { state.lists[it.id] } ?: ChannelListState()
     val connected = network?.state == ConnState.CONNECTED
 
@@ -90,9 +90,9 @@ fun ExploreTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
                 }
             },
         )
-        if (state.networks.size > 1) {
+        if (state.shown.size > 1) {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-                for (n in state.networks) {
+                for (n in state.shown) {
                     FilterChip(selected = n.id == network?.id, onClick = { chosen = n.id }, label = { Text(n.name) })
                     Spacer(Modifier.width(8.dp))
                 }
@@ -106,8 +106,8 @@ fun ExploreTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
                     Button(onClick = { actions.addNetwork() }) { Text(stringResource(R.string.anadir_red)) }
                 }
                 !connected -> EmptyState(
-                    stringResource(R.string.explorar_sin_conexion, network.name),
-                    stringResource(R.string.explorar_sin_conexion_explicacion),
+                    stringResource(if (network.wanted) R.string.explorar_sin_conexion else R.string.desconectado_de, network.name),
+                    stringResource(if (network.wanted) R.string.explorar_sin_conexion_explicacion else R.string.explorar_desconectado_explicacion),
                     Modifier.align(Alignment.Center),
                 ) {
                     if (network.state == ConnState.CONNECTING) CircularProgressIndicator()

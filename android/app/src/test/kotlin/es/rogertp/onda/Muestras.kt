@@ -9,6 +9,7 @@ import es.rogertp.onda.core.model.ChannelListState
 import es.rogertp.onda.core.model.ChannelUser
 import es.rogertp.onda.core.model.ChatSummary
 import es.rogertp.onda.core.model.ConnState
+import es.rogertp.onda.core.model.NetworkConfig
 import es.rogertp.onda.core.model.NetworkStatus
 import es.rogertp.onda.core.model.Settings
 import es.rogertp.onda.ui.home.HomeState
@@ -110,7 +111,7 @@ object Muestras {
         chat("#cine", BufferKind.CHANNEL, "", "", 60 * 50).copy(lastKind = null, lastTime = 0),
     )
 
-    val redes = listOf(NetworkStatus("rogernet", "RogerNet", ConnState.CONNECTED, nick = "rogelio", lagMs = 48, hasHistory = true))
+    val redes = listOf(NetworkStatus("rogernet", "RogerNet", ConnState.CONNECTED, nick = "rogelio", lagMs = 48, hasHistory = true, wanted = true))
 
     val listas = mapOf(
         "rogernet" to ChannelListState(
@@ -135,13 +136,13 @@ object Muestras {
         configs = listOf(Catalog.config(Catalog.ROGERNET)),
         settings = Settings(nick = "rogelio"),
         lists = listas,
-        version = "0.2.0",
+        version = "0.3.0",
         now = ahora,
     )
 
     val inicioConectando = inicio.copy(
         chats = emptyList(),
-        networks = listOf(NetworkStatus("rogernet", "RogerNet", ConnState.CONNECTING, nick = "rogelio")),
+        networks = listOf(NetworkStatus("rogernet", "RogerNet", ConnState.CONNECTING, nick = "rogelio", wanted = true)),
     )
 
     /** Recién llegado: en un canal, sin privados todavía. */
@@ -151,8 +152,17 @@ object Muestras {
     val perfilOcupado = inicio.copy(
         settings = Settings(nick = "rogelio", altNick = "roge", username = "rogelio", realname = "Rogelio, el de Vigo", quitMessage = "¡Hasta luego!"),
         networks = listOf(
-            NetworkStatus("rogernet", "RogerNet", ConnState.CONNECTED, nick = "rogelio", lagMs = 48, hasHistory = true),
-            NetworkStatus("chatzona", "ChatZona", ConnState.CONNECTED, nick = "roge", lagMs = 120, pendingNick = "rogelio"),
+            NetworkStatus("rogernet", "RogerNet", ConnState.CONNECTED, nick = "rogelio", lagMs = 48, hasHistory = true, wanted = true),
+            NetworkStatus("chatzona", "ChatZona", ConnState.CONNECTED, nick = "roge", lagMs = 120, pendingNick = "rogelio", wanted = true),
         ),
     )
+
+    /** Tras cambiar de red: se está en RogerNet, y ChatZona quedó guardada, desconectada y apartada. */
+    val inicioDosRedes = inicio.copy(
+        networks = redes + NetworkStatus("chatzona", "ChatZona", ConnState.DISCONNECTED, nick = "rogelio", aside = true),
+        configs = inicio.configs + NetworkConfig(id = "chatzona", name = "ChatZona", host = "irc.chatzona.org", port = 6667, tls = false),
+    )
+
+    /** Desconectado a mano: los chats siguen a la vista, y se dice sin alarmas. */
+    val inicioDesconectado = inicio.copy(networks = listOf(NetworkStatus("rogernet", "RogerNet", ConnState.DISCONNECTED, nick = "rogelio")))
 }
