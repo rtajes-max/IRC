@@ -31,5 +31,8 @@ dependencies {
 }
 
 tasks.test {
-    testLogging { events("failed") }
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
 }

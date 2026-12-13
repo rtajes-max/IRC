@@ -47,3 +47,12 @@ jobs:
           name: capturas-android
           path: android/app/build/capturas
           if-no-files-found: ignore
+      - name: Guardar los informes de las pruebas si algo falla
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: informes-pruebas-android
+          path: |
+            android/*/build/reports/tests
+            android/*/build/test-results
+          if-no-files-found: ignore
