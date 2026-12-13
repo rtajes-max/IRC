@@ -43,6 +43,8 @@ class IrcClient(
     private val io: CoroutineDispatcher,
     private val listener: Listener,
     private val mono: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Apodo de repuesto: lo primero que se prueba si [wantedNick] está ocupado. */
+    altNick: String = "",
 ) {
     interface Listener {
         /** El servidor nos ha aceptado: ya hay apodo definitivo. */
@@ -81,10 +83,18 @@ class IrcClient(
     var saslFailed = false
         private set
 
+    /** El apodo pedido estaba ocupado al conectar y se ha entrado con otro. */
+    var collided = false
+        private set
+
     val caps: MutableSet<String> = HashSet()
     val isupport: MutableMap<String, String> = HashMap()
 
+    /** El apodo con el que se quería entrar. */
+    val wanted: String = wantedNick
     private val firstNick = wantedNick
+    private val spareNick = altNick.takeIf { it.isNotEmpty() && Irc.lower(it) != Irc.lower(wantedNick) }
+    private var spareTried = false
     private var transport: Transport? = null
     private var job: Job? = null
     private var writerJob: Job? = null
@@ -375,8 +385,14 @@ class IrcClient(
             }
             "376", "422" -> markReady()
             "433", "436", "437" -> if (!registered) {
-                nickTries++
-                nick = alternative(nickTries)
+                collided = true
+                if (spareNick != null && !spareTried) {
+                    spareTried = true
+                    nick = spareNick
+                } else {
+                    nickTries++
+                    nick = alternative(nickTries)
+                }
                 sendNow(Irc.format("NICK", listOf(nick)))
             }
             "432" -> if (!registered) {
@@ -384,8 +400,14 @@ class IrcClient(
                     finish("El servidor no acepta el apodo «$firstNick».", true)
                     return
                 }
-                nickTries = 100
-                nick = "Onda" + Random.nextInt(1000, 9999)
+                if (spareNick != null && !spareTried) {
+                    // El servidor no admite el apodo tal cual (símbolos, longitud…): antes que uno inventado, el de repuesto.
+                    spareTried = true
+                    nick = spareNick
+                } else {
+                    nickTries = 100
+                    nick = "Onda" + Random.nextInt(1000, 9999)
+                }
                 sendNow(Irc.format("NICK", listOf(nick)))
             }
             "NICK" -> if (Irc.lower(msg.nick) == Irc.lower(nick) && msg.param(0).isNotEmpty()) nick = msg.param(0)

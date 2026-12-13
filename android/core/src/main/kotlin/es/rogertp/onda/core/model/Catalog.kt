@@ -91,3 +91,38 @@ object Nicks {
 
     fun same(a: String, b: String): Boolean = Irc.lower(a) == Irc.lower(b)
 }
+
+/** Reglas del resto de la identidad: ident (nombre de usuario), nombre real y mensaje de salida. */
+object Identity {
+    const val DEFAULT_USER = "onda"
+    const val DEFAULT_REALNAME = "Usuario de Onda IRC"
+
+    /** Los servidores recortan el ident a unas diez letras: mejor no dejar escribir más de las que se verán. */
+    const val USER_MAX = 10
+    const val REALNAME_MAX = 50
+    const val QUIT_MAX = 120
+
+    /**
+     * Deja el ident en algo que acepte cualquier servidor: letras sin acentos, números, guion, punto y guion
+     * bajo, empezando por letra o número (hay servidores que cortan la conexión si lleva otra cosa).
+     */
+    fun cleanUser(input: String): String {
+        val s = StringBuilder()
+        for (c in java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFD)) {
+            val plain = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9'
+            if (plain || (s.isNotEmpty() && (c == '-' || c == '.' || c == '_'))) s.append(c)
+            if (s.length >= USER_MAX) break
+        }
+        return s.toString()
+    }
+
+    /** Texto libre de una sola línea (nombre real, mensaje de salida): sin saltos ni caracteres de control. */
+    fun cleanText(input: String, max: Int): String {
+        val s = StringBuilder()
+        for (c in input) {
+            if (!c.isISOControl()) s.append(c)
+            if (s.length >= max) break
+        }
+        return s.toString()
+    }
+}

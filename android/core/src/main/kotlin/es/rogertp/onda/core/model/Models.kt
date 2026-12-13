@@ -14,6 +14,7 @@ data class NetworkConfig(
     val tls: Boolean = true,
     /** Vacío: se usa el apodo general de los ajustes. */
     val nick: String = "",
+    /** Ident y nombre real solo para esta red. Vacíos: los generales de los ajustes. */
     val username: String = "",
     val realname: String = "",
     /** Contraseña del servidor (PASS), poco habitual. */
@@ -38,8 +39,13 @@ enum class JoinPartMode { ALL, TALKERS, NONE }
 @Serializable
 data class Settings(
     val nick: String = "",
-    val username: String = "onda",
-    val realname: String = "Usuario de Onda IRC",
+    /** Apodo de repuesto por si el primero está ocupado al conectar. Vacío: se prueba el mismo con «_» detrás. */
+    val altNick: String = "",
+    /** Ident: el nombre de usuario que va delante de la arroba en la dirección (usuario@servidor). */
+    val username: String = Identity.DEFAULT_USER,
+    /** Lo que aparece como «nombre real» en la ficha (whois). */
+    val realname: String = Identity.DEFAULT_REALNAME,
+    /** Lo que ven los demás al desconectar. */
     val quitMessage: String = "Onda IRC",
     val theme: ThemeMode = ThemeMode.SYSTEM,
     /** Colores del fondo de pantalla del sistema (Android 12+) en vez del azul de Onda. */
@@ -88,6 +94,8 @@ data class NetworkStatus(
     val hasHistory: Boolean = false,
     /** El usuario quiere esta red conectada (aunque ahora mismo no lo esté y se esté reintentando). */
     val wanted: Boolean = false,
+    /** Apodo que se quiere aquí y ahora mismo está ocupado: se cogerá en cuanto quede libre. Vacío si no hay. */
+    val pendingNick: String = "",
 )
 
 enum class BufferKind { STATUS, CHANNEL, QUERY }

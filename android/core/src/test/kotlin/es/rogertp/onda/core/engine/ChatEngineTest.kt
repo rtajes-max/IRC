@@ -32,7 +32,7 @@ class ChatEngineTest {
     private fun network(autojoin: List<String> = listOf("#general")) =
         NetworkConfig(id = "pruebas", name = "Pruebas", host = "127.0.0.1", port = ircd.port, tls = false, autojoin = autojoin)
 
-    private fun engine(): ChatEngine = ChatEngine(storage, retryDelays = longArrayOf(150, 300)).also {
+    private fun engine(tick: Long = ChatEngine.TICK): ChatEngine = ChatEngine(storage, retryDelays = longArrayOf(150, 300), tick = tick).also {
         it.onError = { e -> errors.add(e) }
         engines.add(it)
     }
@@ -485,7 +485,106 @@ class ChatEngineTest {
         collector.cancel()
     }
 
+    @Test
+    fun `la identidad se manda al conectar y el apodo de repuesto se usa mientras el tuyo esta ocupado`() = test {
+        ircd.taken.add("rogelio")
+        val e = engine()
+        e.start()
+        e.loaded.await { it }
+        // Aunque lo guardado traiga cosas raras, al servidor solo llega lo que cualquier servidor acepta.
+        e.updateSettings { it.copy(altNick = "roge", username = "José.98!", realname = " Rogelio, el del 3º\n") }
+        e.completeOnboarding("rogelio", network())
+        ircd.expect("USER") { it == "USER Jose.98 0 * :Rogelio, el del 3º" }
+        e.networks.await { it.firstOrNull()?.state == ConnState.CONNECTED }
+        assertEquals("roge", e.networks.value.single().nick)
+        e.buffer(GENERAL).await { it != null && it.users.size == 5 && it.myNick == "roge" }
+        e.buffer(STATUS).await { texts(it).any { t -> t.startsWith("El apodo «rogelio» está ocupado: de momento eres «roge».") } }
+
+        // Quien lo tenía se va (lo normal: era nuestra conexión anterior, que el servidor da por muerta): se recupera solo.
+        ircd.taken.clear()
+        ircd.session().send(":rogelio!u@host QUIT :Ping timeout: 120 seconds")
+        ircd.expect("NICK") { it == "NICK rogelio" }
+        e.networks.await { it.single().nick == "rogelio" }
+        e.buffer(GENERAL).await { it!!.myNick == "rogelio" && texts(it).contains("Ahora tu apodo es rogelio") }
+    }
+
+    @Test
+    fun `sin apodo de repuesto se prueba con una raya y se recupera preguntando al servidor`() = test {
+        ircd.taken.add("rogelio")
+        val e = engine(tick = 150)
+        e.start()
+        e.loaded.await { it }
+        e.completeOnboarding("rogelio", network(autojoin = emptyList()))
+        e.networks.await { it.firstOrNull()?.state == ConnState.CONNECTED }
+        assertEquals("rogelio_", e.networks.value.single().nick)
+        // Mientras siga ocupado solo se pregunta, sin intentar cogerlo.
+        ircd.expect("ISON") { it == "ISON rogelio" }
+        ircd.expect("ISON otra vez") { it == "ISON rogelio" }
+        assertEquals("rogelio_", e.networks.value.single().nick)
+        assertTrue(ircd.received.none { it.startsWith("NICK rogelio") && it != "NICK rogelio_" })
+
+        ircd.taken.clear()
+        ircd.expect("NICK") { it == "NICK rogelio" }
+        e.networks.await { it.single().nick == "rogelio" }
+        // Ni las preguntas ni sus respuestas se enseñan, y una vez recuperado se deja de preguntar.
+        val console = texts(e.buffer(STATUS).value)
+        assertTrue("$console", console.none { it == "rogelio" || it.isBlank() })
+        kotlinx.coroutines.delay(200)
+        ircd.received.clear()
+        kotlinx.coroutines.delay(500)
+        assertTrue(ircd.received.none { it.startsWith("ISON") })
+    }
+
+    @Test
+    fun `cambiar a un apodo ocupado avisa y se coge cuando queda libre, y pedir otro a mano manda`() = test {
+        val e = connected()
+        val events = CopyOnWriteArrayList<EngineEvent>()
+        val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { e.events.collect { events.add(it) } }
+        ircd.taken.add("EpOs")
+        e.setNick("EpOs")
+        ircd.expect("NICK") { it == "NICK EpOs" }
+        withTimeout(3000) { while (events.none { it is EngineEvent.Message }) kotlinx.coroutines.delay(10) }
+        assertEquals("rogelio", e.networks.value.single().nick)
+        assertEquals("EpOs", e.config.await { it.settings.nick == "EpOs" }.settings.nick)
+
+        ircd.taken.clear()
+        val s = ircd.session()
+        s.send(":EpOs!u@host NICK EpOs|fuera")
+        ircd.expect("NICK al quedar libre") { it == "NICK EpOs" }
+        e.networks.await { it.single().nick == "EpOs" }
+
+        // Con /nick se pide otro apodo solo para ahora: el motor ya no intenta volver al de los ajustes.
+        ircd.taken.add("EpOs")
+        e.setNick("rogelio")
+        e.networks.await { it.single().nick == "rogelio" }
+        e.setNick("EpOs")
+        ircd.expect("NICK ocupado") { it == "NICK EpOs" }
+        e.send(GENERAL, "/nick invitado")
+        e.networks.await { it.single().nick == "invitado" }
+        ircd.taken.clear()
+        ircd.received.clear()
+        s.send(":EpOs!u@host QUIT :adiós")
+        kotlinx.coroutines.delay(400)
+        assertEquals("invitado", e.networks.value.single().nick)
+        assertTrue(ircd.received.none { it.startsWith("NICK") })
+        collector.cancel()
+    }
+
+    @Test
+    fun `reconectar estrena el ident y el nombre real nuevos`() = test {
+        val e = connected()
+        ircd.expect("USER") { it == "USER onda 0 * :Usuario de Onda IRC" }
+        e.updateSettings { it.copy(username = "epos", realname = "El de siempre", quitMessage = "Vuelvo enseguida") }
+        e.reconnect()
+        ircd.expect("QUIT") { it == "QUIT :Vuelvo enseguida" }
+        ircd.expect("USER") { it == "USER epos 0 * :El de siempre" }
+        e.networks.await { it.single().state == ConnState.CONNECTED }
+        val state = e.buffer(GENERAL).await { it!!.connected && it.joined && it.users.size == 5 }!!
+        assertEquals("rogelio", state.myNick)
+    }
+
     companion object {
         val GENERAL = BufferId.of("pruebas", "#general")
+        val STATUS = BufferId.status("pruebas")
     }
 }

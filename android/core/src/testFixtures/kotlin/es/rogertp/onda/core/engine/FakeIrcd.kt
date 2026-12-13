@@ -186,6 +186,7 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
                     for ((name, users, topic) in channels) num("322", "$name $users :$topic")
                     num("323", ":End of /LIST")
                 }
+                "ISON" -> num("303", ":" + rest.removePrefix(":").split(' ').filter { n -> n.isNotEmpty() && (taken.any { it.equals(n, ignoreCase = true) } || sessions.any { it.nick.equals(n, ignoreCase = true) }) }.joinToString(" "))
                 "AWAY" -> if (rest.isEmpty()) num("305", ":You are no longer marked as being away") else num("306", ":You have been marked as being away")
                 "QUIT" -> close()
             }

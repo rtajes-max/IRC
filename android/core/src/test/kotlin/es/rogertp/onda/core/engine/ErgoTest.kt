@@ -38,10 +38,11 @@ class ErgoTest {
         return NetworkConfig(id = id, name = "Ergo", host = host, port = port.toInt(), tls = tls, nick = nick, allowInvalidCert = invalid, saslAccount = account, saslPassword = password)
     }
 
-    private fun engine(storage: Storage = MemoryStorage()): ChatEngine = ChatEngine(storage, retryDelays = longArrayOf(300, 600)).also {
-        it.onError = { e -> errors.add(e) }
-        engines.add(it)
-    }
+    private fun engine(storage: Storage = MemoryStorage(), tick: Long = ChatEngine.TICK): ChatEngine =
+        ChatEngine(storage, retryDelays = longArrayOf(300, 600), tick = tick).also {
+            it.onError = { e -> errors.add(e) }
+            engines.add(it)
+        }
 
     private suspend fun user(nick: String, network: NetworkConfig = net(), storage: Storage = MemoryStorage()): ChatEngine {
         val e = engine(storage)
@@ -194,6 +195,43 @@ class ErgoTest {
         // Con el permiso expreso del usuario para esa red, conecta cifrado.
         val relaxed = user("confiado$tag", net(tls = true, invalid = true))
         assertEquals(ConnState.CONNECTED, relaxed.networks.value.single().state)
+    }
+
+    @Test
+    fun `identidad y apodo ocupado en un servidor real`() = runBlocking {
+        assumeTrue(plain != null)
+        val nick = "titular$tag"
+        val spare = "suplente$tag"
+        // Alguien tiene ya el apodo.
+        val holder = user(nick)
+
+        // Otra sesión lo quiere: entra con el de repuesto, con su ident y su nombre real, y se queda a la espera.
+        val e = engine(tick = 400)
+        e.start()
+        e.loaded.await { it }
+        e.updateSettings { it.copy(altNick = spare, username = "Jose.98", realname = "Rogelio, el del 3º") }
+        e.completeOnboarding(nick, net())
+        e.networks.await(10_000) { n -> n.firstOrNull()?.let { it.state == ConnState.CONNECTED && it.nick == spare && it.pendingNick == nick } == true }
+        holder.requestWhois("ergo", spare)
+        val whois = holder.whois.await { it != null && !it.loading && it.nick == spare }!!
+        assertEquals(whois.toString(), "Rogelio, el del 3º", whois.realname)
+        // El servidor puede anteponer «~» al ident cuando no lo ha comprobado, o imponer el suyo.
+        println("ErgoTest: ident visto por los demás = ${whois.user}")
+
+        // El titular se va sin que haya ningún canal en común (no se ve su salida): se descubre preguntando al
+        // servidor de vez en cuando, y el apodo se recupera solo.
+        holder.disconnect("ergo")
+        e.networks.await(10_000) { n -> n.first().nick == nick && n.first().pendingNick.isEmpty() }
+
+        // Reconectar estrena el nombre real nuevo.
+        e.updateSettings { it.copy(realname = "Otro nombre") }
+        e.reconnect()
+        e.networks.await { it.first().state != ConnState.CONNECTED }
+        e.networks.await(10_000) { it.first().state == ConnState.CONNECTED && it.first().nick == nick }
+        val watcher = user("mirona$tag")
+        watcher.requestWhois("ergo", nick)
+        val after = watcher.whois.await { it != null && !it.loading && it.nick == nick }!!
+        assertEquals(after.toString(), "Otro nombre", after.realname)
     }
 
     @Test

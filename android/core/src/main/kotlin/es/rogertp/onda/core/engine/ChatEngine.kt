@@ -14,6 +14,7 @@ import es.rogertp.onda.core.model.ChannelUser
 import es.rogertp.onda.core.model.ChatLine
 import es.rogertp.onda.core.model.ChatSummary
 import es.rogertp.onda.core.model.ConnState
+import es.rogertp.onda.core.model.Identity
 import es.rogertp.onda.core.model.LineKind
 import es.rogertp.onda.core.model.NetworkConfig
 import es.rogertp.onda.core.model.NetworkStatus
@@ -110,6 +111,7 @@ class ChatEngine(
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: TimeZone = TimeZone.getDefault(),
     private val retryDelays: LongArray = RETRY_DELAYS,
+    private val tick: Long = TICK,
 ) {
     private class User(var nick: String, var prefix: String = "", var away: Boolean = false, var host: String = "")
 
@@ -160,6 +162,15 @@ class ChatEngine(
         var list: ArrayList<ChannelListEntry>? = null
         var listJob: Job? = null
         var whoisJob: Job? = null
+
+        /** Apodo que se quiere y no se tiene (estaba ocupado): se coge en cuanto queda libre. Vacío si no hay ninguno pendiente. */
+        var regain = ""
+        var regainTries = 0
+        var regainTicks = 0
+
+        /** Preguntas e intentos hechos por cuenta del motor cuya respuesta no hay que enseñar. */
+        var regainAsked = 0
+        var regainPending = 0
     }
 
     /** Un fallo interno que no debe tumbar el motor; la app lo puede registrar. */
@@ -222,8 +233,11 @@ class ChatEngine(
         if (cfg.onboarded) for (net in nets.values) if (net.config.autoconnect) connectNet(net)
         scope.launch {
             while (true) {
-                delay(TICK)
-                for (net in nets.values) net.client?.tick()
+                delay(tick)
+                for (net in nets.values) {
+                    net.client?.tick()
+                    regainTick(net)
+                }
             }
         }
     }
@@ -258,9 +272,23 @@ class ChatEngine(
         for (net in nets.values) {
             if (net.config.nick.isNotEmpty()) continue
             val c = net.client
-            if (c != null && c.registered) c.send(Irc.format("NICK", listOf(clean))) else if (c == null) net.nick = clean
+            if (c == null) {
+                net.nick = clean
+            } else if (c.registered) {
+                // Si ahora mismo está ocupado, el servidor lo dice; y se coge en cuanto quede libre.
+                wantNick(net, if (net.nick == clean) "" else clean)
+                if (net.nick != clean) c.send(Irc.format("NICK", listOf(clean)))
+            }
+            // Si aún se está conectando, se pide nada más entrar (ver onRegistered).
         }
         netsDirty = true
+    }
+
+    /** Corta y vuelve a conectar las redes que están en marcha: así se estrenan el ident y el nombre real nuevos. */
+    fun reconnect() = post {
+        for (net in nets.values) if (net.client != null) restart(net)
+        netsDirty = true
+        chatsDirty = true
     }
 
     /** Añade una red o cambia sus datos. Si cambian los datos de conexión de una red conectada, reconecta. */
@@ -278,14 +306,7 @@ class ChatEngine(
                 old.saslAccount != fixed.saslAccount || old.saslPassword != fixed.saslPassword || old.allowInvalidCert != fixed.allowInvalidCert || old.nick != fixed.nick
             net.config = fixed
             for (b in net.buffers.values) touch(b)
-            if (reconnect && (net.wanted || net.client != null)) {
-                net.client?.let { c ->
-                    net.client = null
-                    c.quit(settings.quitMessage)
-                }
-                net.state = ConnState.DISCONNECTED
-                connectNet(net)
-            }
+            if (reconnect && (net.wanted || net.client != null)) restart(net)
         }
         netsDirty = true
         chatsDirty = true
@@ -616,6 +637,7 @@ class ChatEngine(
                     error = net.error,
                     hasHistory = net.client?.let { it.has("draft/chathistory") || it.has("chathistory") } ?: false,
                     wanted = net.wanted,
+                    pendingNick = net.regain,
                 )
             }
         }
@@ -889,12 +911,53 @@ class ChatEngine(
         val nick = net.config.nick.ifEmpty { settings.nick }.ifEmpty { "Onda" + Random.nextInt(1000, 9999) }
         net.nick = nick
         net.state = ConnState.CONNECTING
-        val client = IrcClient(net.config, nick, settings.username, settings.realname, transports, scope, io, Link(net))
+        val user = Identity.cleanUser(net.config.username.ifEmpty { settings.username }).ifEmpty { Identity.DEFAULT_USER }
+        val real = Identity.cleanText(net.config.realname.ifEmpty { settings.realname }, Identity.REALNAME_MAX).trim()
+        val client = IrcClient(net.config, nick, user, real, transports, scope, io, Link(net), altNick = Nicks.clean(settings.altNick))
         net.client = client
         console(net, "Conectando a ${net.config.host}…")
         client.start()
         netsDirty = true
         for (b in net.buffers.values) touch(b)
+    }
+
+    /** Corta la conexión de una red y la abre de nuevo (han cambiado sus datos o la identidad). */
+    private fun restart(net: Net) {
+        net.client?.let { c ->
+            net.client = null
+            c.quit(settings.quitMessage)
+            offline(net)
+        }
+        net.state = ConnState.DISCONNECTED
+        connectNet(net)
+    }
+
+    /** La red se ha quedado sin conexión: ya no se está dentro de ningún canal y lo que estaba a medias se pierde. */
+    private fun offline(net: Net) {
+        net.batches.clear()
+        net.away = false
+        wantNick(net, "")
+        if (net.list != null) {
+            net.list = null
+            net.listJob?.cancel()
+            setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = false, error = "Se ha cortado la conexión."))
+        }
+        for (b in net.buffers.values) {
+            if (b.kind == BufferKind.CHANNEL) {
+                b.joined = false
+                b.joining = false
+                b.names = null
+                if (b.users.isNotEmpty()) {
+                    b.users.clear()
+                    b.usersDirty = true
+                }
+            }
+            if (b.pending.isNotEmpty()) {
+                b.pending.clear()
+                error(b, "Se cortó la conexión: puede que tu último mensaje no haya llegado.")
+            }
+            touch(b)
+        }
     }
 
     private fun scheduleRetry(net: Net) {
@@ -925,6 +988,18 @@ class ChatEngine(
             net.error = ""
             net.attempts = 0
             console(net, "Conectado a ${net.config.name} como ${client.nick}.")
+            val want = net.config.nick.ifEmpty { settings.nick }
+            wantNick(net, "")
+            if (want.isNotEmpty() && !Nicks.same(client.nick, want)) {
+                if (!Nicks.same(client.wanted, want)) {
+                    // Se cambió el apodo mientras se conectaba.
+                    wantNick(net, want)
+                    client.send(Irc.format("NICK", listOf(want)))
+                } else if (client.collided) {
+                    wantNick(net, want)
+                    console(net, "El apodo «$want» está ocupado: de momento eres «${client.nick}». Onda lo recuperará en cuanto quede libre.")
+                }
+            }
             if (client.saslFailed) {
                 val text = "No se ha podido iniciar sesión con la cuenta «${net.config.saslAccount}». Revisa el nombre y la contraseña en los datos de la red."
                 console(net, text, LineKind.ERROR)
@@ -971,29 +1046,7 @@ class ChatEngine(
             if (net.client !== client) return
             net.client = null
             net.state = ConnState.DISCONNECTED
-            net.batches.clear()
-            net.away = false
-            if (net.list != null) {
-                net.list = null
-                net.listJob?.cancel()
-                setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = false, error = "Se ha cortado la conexión."))
-            }
-            for (b in net.buffers.values) {
-                if (b.kind == BufferKind.CHANNEL) {
-                    b.joined = false
-                    b.joining = false
-                    b.names = null
-                    if (b.users.isNotEmpty()) {
-                        b.users.clear()
-                        b.usersDirty = true
-                    }
-                }
-                if (b.pending.isNotEmpty()) {
-                    b.pending.clear()
-                    error(b, "Se cortó la conexión: puede que tu último mensaje no haya llegado.")
-                }
-                touch(b)
-            }
+            offline(net)
             if (reason.isNotEmpty()) console(net, reason, if (error) LineKind.ERROR else LineKind.SERVER)
             if (net.wanted && nets[net.id] === net) {
                 net.error = if (error) reason else ""
@@ -1004,6 +1057,63 @@ class ChatEngine(
             netsDirty = true
             chatsDirty = true
         }
+    }
+
+    // ───────────────────────── Recuperar el apodo ─────────────────────────
+
+    /** Apunta (o borra, con [nick] vacío) el apodo que se quiere tener en la red y ahora mismo no se tiene. */
+    private fun wantNick(net: Net, nick: String) {
+        if (net.regain != nick) netsDirty = true
+        net.regain = nick
+        net.regainTries = 0
+        net.regainTicks = 0
+        net.regainAsked = 0
+        net.regainPending = 0
+    }
+
+    /** Pide el apodo pendiente. Lo hace el motor por su cuenta, así que si no sale no se molesta con el error. */
+    private fun tryRegain(net: Net) {
+        val c = net.client?.takeIf { it.registered } ?: return
+        if (net.regain.isEmpty() || net.regainTries >= REGAIN_TRIES) return
+        net.regainTries++
+        net.regainPending++
+        c.send(Irc.format("NICK", listOf(net.regain)))
+    }
+
+    /**
+     * Pregunta al servidor si el apodo pendiente sigue ocupado. Al principio a menudo (lo normal es que lo tenga
+     * nuestra conexión anterior, que el servidor tarda unos minutos en dar por muerta) y luego de tarde en tarde.
+     */
+    private fun regainTick(net: Net) {
+        val c = net.client?.takeIf { it.registered } ?: return
+        if (net.regain.isEmpty() || net.regainTries >= REGAIN_TRIES) return
+        net.regainTicks++
+        if (net.regainTicks > REGAIN_EAGER && net.regainTicks % REGAIN_SLOW != 0) return
+        net.regainAsked++
+        c.sendLater(Irc.format("ISON", listOf(net.regain)))
+    }
+
+    /** Las respuestas a esas preguntas e intentos no se enseñan. Devuelve true si [msg] era una de ellas. */
+    private fun regainReply(net: Net, msg: IrcMessage): Boolean {
+        if (net.regain.isEmpty()) return false
+        when (msg.command) {
+            "303" -> {
+                if (net.regainAsked <= 0) return false
+                val online = (if (msg.params.size >= 2) msg.last else "").split(' ').filter { it.isNotEmpty() }
+                if (online.any { !Nicks.same(it, net.regain) }) return false
+                net.regainAsked--
+                if (online.isEmpty()) tryRegain(net)
+                return true
+            }
+            "432", "433", "436", "437", "438" -> {
+                if (net.regainPending <= 0 || !Nicks.same(msg.param(1), net.regain)) return false
+                net.regainPending--
+                // Si el servidor no admite ese apodo, no tiene sentido insistir.
+                if (msg.command == "432") wantNick(net, "")
+                return true
+            }
+        }
+        return false
     }
 
     private fun readSupport(net: Net, client: IrcClient) {
@@ -1395,6 +1505,7 @@ class ChatEngine(
     private fun onQuit(net: Net, msg: IrcMessage, time: Long) {
         val nick = msg.nick
         if (me(net, nick)) return
+        if (net.regain.isNotEmpty() && Nicks.same(nick, net.regain)) tryRegain(net)
         val key = Irc.lower(nick)
         val text = quitText(nick, msg.param(0))
         for (b in net.buffers.values) {
@@ -1438,6 +1549,9 @@ class ChatEngine(
         if (self) {
             net.nick = new
             netsDirty = true
+            if (net.regain.isNotEmpty() && Nicks.same(new, net.regain)) wantNick(net, "")
+        } else if (net.regain.isNotEmpty() && Nicks.same(old, net.regain) && !Nicks.same(new, net.regain)) {
+            tryRegain(net)
         }
         var shown = false
         for (b in net.buffers.values.toList()) {
@@ -1519,6 +1633,7 @@ class ChatEngine(
 
     private fun onNumeric(net: Net, client: IrcClient, msg: IrcMessage, time: Long) {
         val p = msg.params
+        if (regainReply(net, msg)) return
         when (msg.command) {
             "005" -> {
                 readSupport(net, client)
@@ -1732,7 +1847,11 @@ class ChatEngine(
                 server(Irc.format("NOTICE", listOf(words[0], rest)))
                 if (c != null) add(b, LineKind.NOTICE, rest, nick = net.nick, self = true, store = false)
             }
-            "nick" -> if (words.isEmpty()) usage("/nick apodo") else server(Irc.format("NICK", listOf(words[0])))
+            "nick" -> if (words.isEmpty()) usage("/nick apodo") else {
+                // Pedir otro apodo a mano manda sobre el que el motor estuviera esperando recuperar.
+                if (!Nicks.same(words[0], net.regain)) wantNick(net, "")
+                server(Irc.format("NICK", listOf(words[0])))
+            }
             "away" -> server(Irc.format("AWAY", listOf(args.ifEmpty { settings.awayMessage.ifBlank { "Ausente" } })))
             "back" -> server("AWAY")
             "whois", "w" -> {
@@ -1815,6 +1934,13 @@ class ChatEngine(
         const val REPEAT_SCAN = 500
         const val HISTORY_CATCHUP = 200
         const val TICK = 30_000L
+
+        /** Veces que se intenta coger el apodo pendiente en una misma conexión. */
+        const val REGAIN_TRIES = 6
+
+        /** Comprobaciones seguidas (una por [TICK]) antes de pasar a mirar solo una de cada [REGAIN_SLOW]. */
+        const val REGAIN_EAGER = 12
+        const val REGAIN_SLOW = 10
         const val STATE_DELAY = 2_000L
         const val LINES_DELAY = 1_000L
         const val WHOIS_TIMEOUT = 10_000L
