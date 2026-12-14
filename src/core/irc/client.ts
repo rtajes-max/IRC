@@ -761,6 +761,11 @@ export class IrcClient extends EventEmitter {
     this.sendNow('CAP END');
   }
 
+  /** Se quiere iniciar sesión con el certificado y hay uno que presentar (en una conexión cifrada). */
+  get wantsExternal(): boolean {
+    return !!this.opts.sasl?.external && !!this.opts.tls && !!this.opts.clientCert;
+  }
+
   /** ¿Hay con qué iniciar sesión? Un certificado (en una conexión cifrada) o una cuenta con su contraseña. */
   private wantsSasl(): boolean {
     const s = this.opts.sasl;

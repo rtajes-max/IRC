@@ -14,7 +14,7 @@ y soporte para el IRC moderno. Hecho con Electron y TypeScript. «Onda IRC» es 
 - **Contraseñas** de las redes y claves de los certificados guardadas cifradas con el almacén de claves del sistema, cuando está disponible.
 - **Certificados y operadores de red**, como ajuste de cada red y apagado por defecto: certificado propio (creado en Onda o importado), inicio de sesión con él y estado de operador al conectar. Ver [Certificados y operadores de red](#certificados-y-operadores-de-red).
 - **Uso diario**: reconexión automática volviendo a los canales abiertos, detección de conexiones caídas, lista de ignorados (`/ignore`),
-  lista de avisos (*Herramientas → Lista de avisos…* o `/notify nick [nota]`: quién está en línea en cada red, con notas; MONITOR o, si el servidor no lo admite, ISON cada minuto como mIRC), comandos automáticos al conectar, lista de canales de la red (Ctrl+Mayús+J o `/list`) y búsqueda en la conversación (Ctrl+F).
+  lista de avisos (*Herramientas → Lista de avisos…* o `/notify nick [nota]`: quién está en línea en cada red, con notas; MONITOR o, si el servidor no lo admite, ISON cada minuto como mIRC), comandos automáticos al conectar, lista de canales de la red (Ctrl+Mayús+J o `/list`; si la red no la da a quien acaba de llegar, como hace UnrealIRCd tal como viene, Onda espera lo que falte y la pide sola) y búsqueda en la conversación (Ctrl+F).
 - **Registros** de conversación en texto plano, con buscador.
 - **Aspecto con relieve**: botones redondeados que se hunden al pulsarlos, campos de texto hundidos, sombras por capas en ventanas y diálogos, en los tres temas.
 - **Ventanas flotantes** como en mIRC, con aspecto moderno: cada canal, privado y estado es una ventana que se mueve, se redimensiona, se minimiza y se maximiza; se colocan en cascada o en mosaico. Barra de menús, barra de botones y barra de ventanas con avisos de no leídos. Árbol de redes plegable que se recorre con el teclado (flechas, ← pliega, → despliega, una letra salta a la ventana que empieza por ella).
@@ -101,7 +101,7 @@ Es un ajuste de cada red y viene apagado: está plegado al final de los datos de
 
 - **Certificado**: «Crear uno» genera uno propio y enseña su **huella** (SHA-256, 64 caracteres), que es lo que hay que darle a quien administra la red. También se puede importar uno que ya tengas (un archivo PEM con su clave, o el certificado y la clave en dos archivos; si la clave lleva contraseña, la pide), exportarlo para llevarlo a otro equipo (con contraseña opcional) y eliminarlo. Un `.p12` o `.pfx` se convierte antes con `openssl pkcs12 -in mio.p12 -out certificado.pem -nodes`. El certificado solo se presenta en conexiones cifradas (TLS), y su clave se guarda cifrada con el almacén de claves del sistema cuando lo hay, en un archivo que solo puede leer tu usuario.
 - **Tu cuenta, sin contraseña** («Iniciar sesión en mi cuenta con el certificado», SASL EXTERNAL): da de alta la huella una vez con `/msg NickServ CERT ADD <huella>` y la red te reconocerá por el certificado. Si la red aún no lo conoce y hay una contraseña guardada, se entra con ella y se avisa.
-- **Operador de red**: guarda tu nombre de operador (y la contraseña, solo si la red la pide además) y Onda pide el estado al conectar. `/oper` a secas lo pide con esos datos; `/oper nombre contraseña` sigue valiendo. Si el servidor dice que no, se explica una vez y no se vuelve a pedir en cada reconexión hasta que cambies los datos; si lo que pasa es que hace esperar entre una petición y la siguiente (Ergo pide unos segundos), Onda lo dice y basta con repetirlo al rato. Mientras lo eres, la barra de estado dice «Operador de red» y el menú *Servidor* ofrece dejarlo.
+- **Operador de red**: guarda tu nombre de operador (y la contraseña, solo si la red la pide además) y Onda pide el estado al conectar. `/oper` a secas lo pide con esos datos; `/oper nombre contraseña` sigue valiendo. Si el servidor dice que no, se explica una vez y no se vuelve a pedir en cada reconexión hasta que cambies los datos; si lo que pasa es que hace esperar entre una petición y la siguiente (Ergo pide unos segundos), Onda lo dice y basta con repetirlo al rato. UnrealIRCd rechaza algunas peticiones solo con un aviso, sin código de error (por ejemplo, si la clase de operador está mal puesta en el servidor): Onda lo cuenta igual, con las palabras del servidor. Mientras lo eres, la barra de estado dice «Operador de red» y el menú *Servidor* ofrece dejarlo.
 
 Lo que hay que apuntar en el servidor depende del programa que use la red. Con la huella que da Onda:
 
@@ -146,8 +146,11 @@ En cualquier otro servidor la huella es la misma; lo que cambia es dónde se apu
 ## RogerNet (irc.rogertp.es)
 
 - Servidor UnrealIRCd; único puerto público: 6697 con TLS.
-- Cuentas: `/register contraseña` registra tu nick y guarda la cuenta en la red para identificarte sola al entrar (SASL).
-  Un nick registrado exige autenticarse.
+- No tiene servicios (ni NickServ ni cuentas al entrar): los apodos no se registran y `/register` no tiene a quién
+  pedírselo. El primero que entra en un canal es su operador (@); además de eso solo hay voz (+).
+- Los canales no guardan lo que se dice salvo que su operador lo pida: `/mode #canal +H 50:1d` (cuántas líneas y durante
+  cuánto tiempo). Con eso, Onda recupera al volver lo que se dijo mientras no estabas.
+- Al entrar, el servidor te dice la huella de tu certificado de cliente, si presentas uno: es la misma que enseña Onda.
 - Los mensajes que llegan por los puentes de mensajería usan nicks `Nombre/etiqueta` (`/tg` Telegram, `/wa` WhatsApp, `/sg` Signal, `/rcs` RCS, `/im` iMessage). El cliente los muestra como «Nombre» con la etiqueta de su red, los añade a la lista de nicks del canal en un apartado «Por puentes» y permite mencionarlos y completarlos con Tab.
 - El servidor oculta tu IP, pero un DCC es una conexión directa y la revela a la otra persona.
 

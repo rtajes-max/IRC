@@ -12,7 +12,7 @@ import { chanCentralEvent, openChanCentral, rememberTopic, topicHistory } from '
 import { openServicesEditor, profileFor, serviceBot, serviceCommand, serviceItems } from './services-ui';
 import { NickTarget, canModerate, nickMenuItems, nickMenuLabel, prefixName } from './nickmenu';
 import {
-  AskField, askFields, askJoin, certsChanged, chanListError, chanListProgress, chanLists, confirmAsk, dialog, editNetwork, listSid, loadScripts, msSinceDialogClose,
+  AskField, askFields, askJoin, certsChanged, chanListError, chanListProgress, chanListWait, chanLists, confirmAsk, dialog, editNetwork, listSid, loadScripts, msSinceDialogClose,
   openAbout, openAway, openChanList, openCommands, openDcc, openFkeys, openIgnore, openNotify, renderNotify, openLogs, openScripts, openSettings, openSteps, rememberChannel, renderChanList, renderDcc,
 } from './dialogs';
 import { COLOR_NAMES, HistoryCursor, countsAsUnread, formatCode, historyStep, inputIgnores, shouldComplete, withMention } from './logic';
@@ -1567,6 +1567,9 @@ function onUi(ev: UiEvent): void {
       break;
     case 'chanlist:error':
       chanListError(ev.sid, ev.text);
+      break;
+    case 'chanlist:wait':
+      chanListWait(ev.sid, ev.seconds, ev.need);
       break;
     case 'chancentral:open':
       openChanCentral(ev.sid, ev.channel);

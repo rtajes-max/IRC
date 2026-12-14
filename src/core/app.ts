@@ -70,6 +70,11 @@ interface Session {
   hosts: Map<string, string>;
   /** Hay un /list en curso (para avisar si el servidor lo rechaza). */
   listing?: boolean;
+  /** Lo pedido en ese /list, por si hay que repetirlo, y la espera pendiente para hacerlo (véase `listRefused`). */
+  listArgs?: string;
+  listRetry?: NodeJS.Timeout | null;
+  /** Cuándo se terminó de entrar en la red: hay servidores que no dejan hacer algunas cosas a quien acaba de llegar. */
+  registeredAt?: number;
   /** Listas de modos pedidas desde la ventana del canal, por «canal modo». */
   modeLists: Map<string, ModeListEntry[]>;
   /** Canales cuyos modos se han pedido desde esa ventana (su 324 no se escribe en el canal). */
@@ -87,7 +92,7 @@ interface Session {
   /** Sin MONITOR, se pregunta con ISON: los nicks de cada ISON enviado, en orden, hasta su respuesta (303). */
   isonAsked: string[][];
   /** El último /OPER enviado, para entender la respuesta: si fue automático y con qué datos guardados (véase `operKey`). */
-  operAsked?: { at: number; auto: boolean; key: string };
+  operAsked?: { at: number; auto: boolean; key: string; said: string[] };
   /** Los datos de operador guardados que el servidor ya ha rechazado: con ellos no se vuelve a pedir al conectar. */
   operRejected?: string;
   /** Los datos de operador guardados que el servidor ya ha aceptado en esa conexión: si luego dice que no, no es por ellos. */
@@ -110,6 +115,10 @@ interface StoredCert {
 
 /** Espera tras entrar en la red antes de pedir el estado de operador (por si el servidor lo da él solo al ver el certificado). */
 export const OPER_DELAY = 1000;
+/** Lo más que se espera (en segundos) a que un servidor deje pedir la lista de canales a quien acaba de llegar. */
+const LIST_WAIT_MAX = 600;
+/** Lo que se espera la respuesta a un /OPER. UnrealIRCd contesta al momento, pero retrasa a quien acaba de fallar otro. */
+const OPER_SILENCE = 15000;
 /** Margen para atribuir una respuesta del servidor al último /OPER enviado. */
 const OPER_REPLY_WINDOW = 30000;
 
@@ -225,12 +234,15 @@ export class AppCore extends EventEmitter implements MslHost {
   private nextDcc = 1;
   private varsTimer: NodeJS.Timeout | null = null;
   private secrets: SecretCodec | null;
+  /** Cuánto se espera (ms) la respuesta a un /OPER antes de dar por hecho que no va a llegar. */
+  private operSilence: number;
   private windows = new Map<string, string>();
   private certs: StoredCert[] = [];
 
-  constructor(opts: { dataDir: string; downloadsDir?: string; version?: string; secrets?: SecretCodec }) {
+  constructor(opts: { dataDir: string; downloadsDir?: string; version?: string; secrets?: SecretCodec; operSilence?: number }) {
     super();
     this.secrets = opts.secrets ?? null;
+    this.operSilence = opts.operSilence ?? OPER_SILENCE;
     this.rootDir = opts.dataDir;
     this.dataDir = path.join(opts.dataDir, 'data');
     this.scriptsDir = path.join(opts.dataDir, 'scripts');
@@ -848,8 +860,23 @@ export class AppCore extends EventEmitter implements MslHost {
    * rechazo y no volver a pedirlo en cada reconexión: cada intento fallido queda anotado en el servidor.
    */
   private sendOper(s: Session, name: string, password: string, auto: boolean, stored: boolean): void {
-    s.operAsked = { at: Date.now(), auto, key: stored ? operKey(s.cfg) : '' };
-    s.client.send(formatMessage('OPER', password ? [name, password] : [name]));
+    const ask = { at: Date.now(), auto, key: stored ? operKey(s.cfg) : '', said: [] as string[] };
+    const c = s.client;
+    s.operAsked = ask;
+    c.send(formatMessage('OPER', password ? [name, password] : [name]));
+    // UnrealIRCd rechaza algunas peticiones solo con un aviso, sin número de error (la clase de operador está mal
+    // puesta en el servidor, la conexión no es segura…): si no llega otra respuesta, se cuenta lo que haya dicho.
+    setTimeout(() => {
+      if (s.operAsked !== ask || this.sessions.get(s.sid) !== s || s.client !== c || !c.registered) return;
+      s.operAsked = undefined;
+      if (c.userModes.includes('o')) return;
+      const said = (ask.said[0] ?? '').replace(/^[*\s]+/, '').replace(/[.\s]+$/, '');
+      // Sin una palabra del servidor no se sabe si es un no o un retraso: eso no se recuerda como rechazo.
+      if (said && ask.key && !(s.operGranted?.client === c && s.operGranted.key === ask.key)) s.operRejected = ask.key;
+      const again = said && ask.auto ? ' No se volverá a pedir al conectar hasta que cambies esos datos o escribas /oper.' : '';
+      const here = this.active.sid === s.sid && s.buffers.has(ircLower(this.active.buffer)) ? this.active.buffer : STATUS;
+      this.error(s.sid, s.buffers.get(ircLower(here))?.name ?? STATUS, said ? `El servidor no te ha dado el estado de operador. Ha dicho: «${said}».${again}` : 'El servidor no ha contestado a tu petición de operador.');
+    }, this.operSilence).unref();
   }
 
   /**
@@ -891,6 +918,33 @@ export class AppCore extends EventEmitter implements MslHost {
         : 'Comprueba el nombre y la contraseña de operador.';
     const again = asked?.auto ? ' No se volverá a pedir al conectar hasta que cambies esos datos o escribas /oper.' : '';
     return { where: 'active', kind: 'error', text: `El servidor no te ha dado el estado de operador${said ? ` (${said})` : ''}. ${check}${again}` };
+  }
+
+  /**
+   * El servidor no da todavía la lista de canales («debes llevar conectado al menos 60 segundos…»). Si dice
+   * cuánto hay que llevar, se espera lo que falte y se vuelve a pedir, una sola vez (y devuelve true: ya está
+   * contado); si no, se da por rechazada.
+   */
+  private listRefused(s: Session, said: string): boolean {
+    const need = Number(/\d+/.exec(said)?.[0] ?? 0);
+    const c = s.client;
+    // `null` es que ya se ha repetido una vez por esta petición: no se insiste.
+    if (need > 0 && need <= LIST_WAIT_MAX && s.listRetry === undefined) {
+      const here = s.registeredAt ? (Date.now() - s.registeredAt) / 1000 : 0;
+      const left = Math.max(1, Math.ceil(need - here) + 1);
+      this.ui({ type: 'chanlist:wait', sid: s.sid, seconds: left, need });
+      this.note(s.sid, STATUS, `Esta red no da la lista de canales hasta llevar ${need} s conectado: se pedirá sola dentro de ${left} s.`);
+      s.listRetry = setTimeout(() => {
+        s.listRetry = null;
+        if (this.sessions.get(s.sid) === s && s.client === c && c.registered && s.listing) c.send(s.listArgs ? `LIST ${s.listArgs}` : 'LIST');
+      }, left * 1000);
+      s.listRetry.unref();
+      return true;
+    }
+    s.listing = false;
+    s.chanlist = undefined;
+    this.ui({ type: 'chanlist:error', sid: s.sid, text: said || 'El servidor ha rechazado la petición' });
+    return false;
   }
 
   private reconnect(s: Session): void {
@@ -974,6 +1028,9 @@ export class AppCore extends EventEmitter implements MslHost {
     c.on('registered', () => {
       s.state = 'connected';
       s.reconnects = 0;
+      s.registeredAt = Date.now();
+      // Una red sin cuentas (o sin entrar en ellas al conectar): que no parezca que el certificado ha fallado.
+      if (c.wantsExternal && !c.availableCaps.has('sasl')) this.note(sid, STATUS, 'Esta red no ofrece iniciar sesión al conectar: tu certificado se presenta igualmente, pero no hay cuenta en la que entrar con él.');
       this.ui({ type: 'session', ...this.sessionInfo(s) });
       this.engine.fire('CONNECT', base({ nick: c.nick, isMe: true }));
       for (const line of s.cfg.perform ?? []) {
@@ -984,6 +1041,14 @@ export class AppCore extends EventEmitter implements MslHost {
     c.on('close', ({ wasConnected, byUser }: { wasConnected: boolean; byUser: boolean }) => {
       if (!this.sessions.has(sid)) return;
       s.state = 'disconnected';
+      // Una lista de canales a medias ya no va a llegar: que su ventana no se quede esperando.
+      if (s.listRetry) clearTimeout(s.listRetry);
+      s.listRetry = undefined;
+      if (s.listing) {
+        s.listing = false;
+        s.chanlist = undefined;
+        this.ui({ type: 'chanlist:error', sid, text: 'se ha cortado la conexión' });
+      }
       s.presence.clear();
       s.presenceChecked = false;
       s.isonAsked = [];
@@ -1022,6 +1087,8 @@ export class AppCore extends EventEmitter implements MslHost {
         s.chanlist = undefined;
         this.ui({ type: 'chanlist:error', sid, text: msg.params[msg.params.length - 1] ?? 'El servidor ha rechazado la petición' });
       }
+      // UnrealIRCd, tal como viene, no da la lista a quien acaba de llegar, y lo dice como si no conociera la orden.
+      if (s.listing && msg.command === '421' && /^list$/i.test(msg.params[1] ?? '') && this.listRefused(s, msg.params[msg.params.length - 1] ?? '')) return;
       if (msg.command === '323') s.listing = false;
       if (msg.command === '323' && s.chanlist) {
         this.ui({ type: 'chanlist', sid, channels: s.chanlist.sort((a, b) => b.users - a.users) });
@@ -1133,6 +1200,8 @@ export class AppCore extends EventEmitter implements MslHost {
       });
       if (m.hostmask && m.hostmask.includes('@') && !m.hostmask.startsWith('undefined')) s.hosts.set(ircLower(m.from), m.hostmask);
       if (!m.self && this.ignored(m.from, m.hostmask)) return;
+      // Lo que diga el servidor mientras hay un /OPER sin contestar puede ser la respuesta (véase `sendOper`).
+      if (m.kind === 'notice' && !isChan && !m.history && !m.hostmask.includes('@') && s.operAsked && s.operAsked.said.length < 4) s.operAsked.said.push(stripFormatting(m.text));
       // Lo que «HistServ» cuenta dentro del historial no lo ha dicho nadie: es una nota, no un mensaje (ni
       // cuenta como sin leer, ni es una mención aunque nombre tu apodo, ni llega a los scripts).
       if (isHistServ(m)) {
@@ -1796,6 +1865,9 @@ export class AppCore extends EventEmitter implements MslHost {
         if (!online()) return fail('No estás conectado');
         s!.chanlist = undefined;
         s!.listing = true;
+        s!.listArgs = args;
+        if (s!.listRetry) clearTimeout(s!.listRetry);
+        s!.listRetry = undefined;
         s!.client.send(args ? `LIST ${args}` : 'LIST');
         this.ui({ type: 'chanlist:open', sid });
         this.note(sid, STATUS, 'Pidiendo la lista de canales…');

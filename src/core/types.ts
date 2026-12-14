@@ -228,6 +228,8 @@ export type UiEvent =
   | { type: 'chanlist:open'; sid: string }
   | { type: 'chanlist:progress'; sid: string; count: number }
   | { type: 'chanlist:error'; sid: string; text: string }
+  /** La red no da la lista a quien acaba de llegar: se pedirá sola dentro de `seconds` (hay que llevar `need` conectado). */
+  | { type: 'chanlist:wait'; sid: string; seconds: number; need: number }
   | { type: 'chancentral:open'; sid: string; channel: string }
   | { type: 'chanmodes'; sid: string; channel: string; modes: Record<string, string> }
   | { type: 'modelist'; sid: string; channel: string; mode: string; entries: ModeListEntry[]; error?: string }

@@ -458,6 +458,54 @@ describe('AppCore: certificados guardados y operador de red', () => {
     expect(a.lines.filter((l) => /no te ha dado/.test(l.line.text)).pop()!.line.text).toContain('Comprueba con quien administra la red');
   });
 
+  it('un rechazo que el servidor solo dice con un aviso (UnrealIRCd) también se cuenta, con sus palabras, y no se repite', async () => {
+    // UnrealIRCd no manda número de error si la clase de operador está mal puesta en el servidor o si exige otra
+    // conexión: solo un aviso. En RogerNet, además, en español: no se puede adivinar por el texto.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'onda-oper-'));
+    const core = new AppCore({ dataDir: dir, secrets: codec, operSilence: 500 });
+    cleanup.push(() => core.shutdown());
+    const lines: { sid: string; buffer: string; line: Line }[] = [];
+    core.on('ui', (ev: UiEvent) => {
+      if (ev.type === 'line') lines.push(ev);
+    });
+    const session = (sid: string) => (core as any).sessions.get(sid);
+    const cert = core.createCert('Sim');
+    let mode: 'aviso' | 'nada' | 'tarde' = 'aviso';
+    const srv = await sim({
+      tls: serverId,
+      oper: (c) => {
+        if (mode === 'aviso') c.w(`:irc.sim NOTICE ${c.nick} :*** ERROR: Hay una clase de operador (oper::operclass) que no existe en tu bloque oper.`);
+        if (mode === 'tarde') setTimeout(() => makeOper(c), 900);
+        return 'silencio';
+      },
+    });
+    const sid = core.connect(netFor(srv, { cert: cert.fp, operName: 'rogelio' }));
+    const denied = () => lines.filter((l) => l.sid === sid && /estado de operador|petición de operador/.test(l.line.text)).map((l) => l.line.text);
+    await waitFor(() => denied().length === 1, 'el aviso del servidor, contado');
+    expect(denied()[0]).toBe('El servidor no te ha dado el estado de operador. Ha dicho: «ERROR: Hay una clase de operador (oper::operclass) que no existe en tu bloque oper». No se volverá a pedir al conectar hasta que cambies esos datos o escribas /oper.');
+    expect(lines.find((l) => l.line.text === denied()[0])!.line.kind).toBe('error');
+    expect(session(sid).operRejected).toBeTruthy();
+
+    // Al reconectar no se le insiste al servidor.
+    (core as any).reconnect(session(sid));
+    await waitFor(() => srv.conns.length === 2 && session(sid).client.registered, 'reconectar');
+    await sleep(OPER_DELAY + 400);
+    expect(opers(srv, 1)).toEqual([]);
+
+    // Si el servidor no dice nada de nada, se cuenta eso, y no se da por rechazado (puede ser solo un retraso).
+    mode = 'nada';
+    core.input(sid, STATUS, '/oper');
+    await waitFor(() => denied().length === 2, 'sin respuesta');
+    expect(denied()[1]).toBe('El servidor no ha contestado a tu petición de operador.');
+
+    // Y si la respuesta llega tarde, vale igual: ya es operador y se vuelve a pedir solo en adelante.
+    mode = 'tarde';
+    core.input(sid, STATUS, '/oper');
+    await waitFor(() => session(sid).client.userModes.includes('o'), 'el estado de operador, con retraso', 6000);
+    await waitFor(() => lines.some((l) => l.sid === sid && l.line.text === 'Ya eres operador de esta red.'), 'la buena noticia');
+    expect(session(sid).operRejected).toBeUndefined();
+  });
+
   it('un nombre de operador desconocido (491) también se explica; sin certificado, habla de la contraseña', async () => {
     const a = app();
     const srv = await sim({ tls: serverId, oper: () => '491' });
@@ -539,6 +587,14 @@ describe('AppCore: certificados guardados y operador de red', () => {
     const none = await sim({ tls: serverId, sasl: 'PLAIN' });
     const s4 = a.core.connect(netFor(none, { cert: cert.fp, saslExternal: true }));
     await waitFor(() => a.said(s4, /^Este servidor no admite iniciar sesión con certificado\.$/), 'servidor sin EXTERNAL');
+    // Una red sin cuentas (RogerNet, con UnrealIRCd y sin servicios): ahí el certificado es para otra cosa, y que
+    // no haya sesión que iniciar no es ningún error.
+    const bare = await sim({ tls: serverId });
+    const s6 = a.core.connect(netFor(bare, { cert: cert.fp, saslExternal: true }));
+    await waitFor(() => a.said(s6, /^Esta red no ofrece iniciar sesión al conectar: tu certificado se presenta igualmente, pero no hay cuenta en la que entrar con él\.$/), 'red sin cuentas');
+    expect(a.lines.filter((l) => l.sid === s6 && l.line.kind === 'error' && !/MOTD/.test(l.line.text)).map((l) => l.line.text)).toEqual([]);
+    expect(bare.conns[0]!.fp).toBe(cert.fp);
+    expect(bare.conns[0]!.lines.some((l) => l.startsWith('AUTHENTICATE'))).toBe(false);
     // Sin marcar «iniciar sesión con el certificado» no se intenta, aunque el certificado se presente.
     const quiet = await sim({ tls: serverId, sasl: 'PLAIN,EXTERNAL', external: [cert.fp] });
     const s5 = a.core.connect(netFor(quiet, { cert: cert.fp }));

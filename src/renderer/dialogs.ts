@@ -571,6 +571,8 @@ export let listSid = '';
 /** Canales recibidos hasta ahora por conexión, mientras llega la lista. */
 const listProgress = new Map<string, number>();
 const listErrors = new Map<string, string>();
+/** Redes que no dan la lista a quien acaba de llegar: cuánto hay que llevar conectado y cuándo se pedirá sola. */
+const listWaits = new Map<string, { need: number; at: number }>();
 
 export function chanListProgress(sid: string, count: number): void {
   listProgress.set(sid, count);
@@ -580,7 +582,23 @@ export function chanListProgress(sid: string, count: number): void {
 export function chanListError(sid: string, text: string): void {
   listErrors.set(sid, text);
   listProgress.delete(sid);
+  listWaits.delete(sid);
   if (listSid === sid) renderChanList();
+}
+
+let listTick: ReturnType<typeof setInterval> | undefined;
+
+export function chanListWait(sid: string, seconds: number, need: number): void {
+  listWaits.set(sid, { need, at: Date.now() + seconds * 1000 });
+  if (listSid === sid) renderChanList();
+  // La cuenta atrás, segundo a segundo, mientras haya alguna espera a la vista.
+  listTick ??= setInterval(() => {
+    for (const [k, w] of listWaits) if (Date.now() > w.at + 30000) listWaits.delete(k);
+    if (!listWaits.size) {
+      clearInterval(listTick);
+      listTick = undefined;
+    } else if (listWaits.has(listSid) && !chanLists.has(listSid) && dialog('dlg-list').open) renderChanList();
+  }, 1000);
 }
 
 /** Orden de la lista (por defecto, de más a menos usuarios) y canal seleccionado en ella. */
@@ -655,13 +673,18 @@ export function renderChanList(): void {
   if (!all) {
     const err = listErrors.get(listSid);
     const n = listProgress.get(listSid);
+    const wait = listWaits.get(listSid);
     if (err) {
       status.classList.add('error');
       status.textContent = `El servidor no ha dado la lista: ${err}. Espera un poco y pulsa «Actualizar».`;
+    } else if (wait && !n && wait.at > Date.now()) {
+      const left = Math.ceil((wait.at - Date.now()) / 1000);
+      status.textContent = `Esta red no da la lista de canales hasta llevar ${wait.need} s conectado. Onda la pedirá sola dentro de ${left} s; no hace falta que hagas nada.`;
     } else status.textContent = n ? `Recibiendo la lista… ${n.toLocaleString('es')} canales hasta ahora` : 'Pidiendo la lista al servidor…';
     return;
   }
   listProgress.delete(listSid);
+  listWaits.delete(listSid);
   const hits = visibleChannels(all, $<HTMLInputElement>('list-filter').value, chanSort, stripFormatting);
   const total = all.filter((c) => !/^&server$/i.test(c.name)).length;
   status.textContent = `${hits.length} de ${total} canales${hits.length > 500 ? ' (se muestran los 500 primeros)' : ''}. Doble clic o Intro para entrar.`;
@@ -741,6 +764,7 @@ export function openChanList(sid: string, loading: boolean): void {
     chanLists.delete(sid);
     listErrors.delete(sid);
     listProgress.delete(sid);
+    listWaits.delete(sid);
   }
   const dlg = dialog('dlg-list');
   if (!dlg.open) dlg.showModal();
@@ -751,6 +775,7 @@ function requestChanList(): void {
   chanLists.delete(listSid);
   listErrors.delete(listSid);
   listProgress.delete(listSid);
+  listWaits.delete(listSid);
   renderChanList();
   void window.onda.invoke('input', listSid, STATUS, '/list');
 }
