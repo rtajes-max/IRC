@@ -5,6 +5,7 @@ const CHANNELS = new Set([
   'scripts:list', 'scripts:save', 'scripts:delete', 'logs:search', 'dcc:accept', 'dcc:reject', 'dcc:chat', 'dcc:send',
   'dcc:reveal', 'menu:get', 'menu:run', 'dialog:event', 'edit', 'clipboard:write', 'chan:info', 'chan:list', 'chan:apply',
   'zoom', 'nick:info', 'notify:add', 'notify:remove', 'notify:note',
+  'cert:create', 'cert:import', 'cert:import:pass', 'cert:export', 'cert:remove',
 ]);
 
 contextBridge.exposeInMainWorld('onda', {

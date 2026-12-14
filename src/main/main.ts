@@ -1,7 +1,10 @@
 import { BrowserWindow, Menu, app, clipboard, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { AppCore } from '../core/app';
-import type { NetworkConfig, Settings, UiEvent } from '../core/types';
+import { CertError } from '../core/certs';
+import type { CertExportResult, CertImportResult, NetworkConfig, Settings, UiEvent } from '../core/types';
 
 let win: BrowserWindow | null = null;
 let core: AppCore;
@@ -68,6 +71,57 @@ app.whenReady().then(() => {
     return core.connect(cfg);
   });
   h('network:remove', (name: string) => core.removeNetwork(name));
+  // Certificados de cliente. Las claves no salen de este proceso: la ventana solo recibe sus datos (huella, nombre…).
+  let pendingImport: { token: string; files: string[] } | null = null;
+  const importCert = (files: string[], passphrase?: string): CertImportResult => {
+    try {
+      return { cert: core.importCertFiles(files, passphrase) };
+    } catch (err) {
+      const code = err instanceof CertError ? err.code : '';
+      if (code === 'protegida' || code === 'contrasena') {
+        // La clave va protegida: la ventana pide la contraseña y repite con esta referencia a los archivos elegidos.
+        pendingImport = { token: randomUUID(), files };
+        return { needsPassphrase: true, wrong: code === 'contrasena', token: pendingImport.token };
+      }
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+  h('cert:create', (name: string) => core.createCert(String(name ?? '')));
+  h('cert:import', async (): Promise<CertImportResult> => {
+    if (!win) return { canceled: true };
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Importar un certificado (el archivo PEM con su clave, o los dos archivos si van separados)',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Certificados y claves (PEM)', extensions: ['pem', 'crt', 'cer', 'key', 'txt'] }, { name: 'Todos los archivos', extensions: ['*'] }],
+    });
+    return r.canceled || !r.filePaths.length ? { canceled: true } : importCert(r.filePaths);
+  });
+  h('cert:import:pass', (token: string, passphrase: string): CertImportResult => {
+    const p = pendingImport;
+    pendingImport = null;
+    if (!p || p.token !== token) return { error: 'Vuelve a elegir el archivo del certificado.' };
+    return importCert(p.files, String(passphrase ?? ''));
+  });
+  h('cert:export', async (fp: string, passphrase?: string): Promise<CertExportResult> => {
+    const info = core.listCerts().find((c) => c.fp === fp);
+    if (!win || !info) return { canceled: true };
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Exportar el certificado con su clave',
+      defaultPath: `onda-${info.name.replace(/[^\p{L}\p{N}_.-]+/gu, '-').replace(/^-+|-+$/g, '') || 'certificado'}.pem`,
+      filters: [{ name: 'Certificado y clave (PEM)', extensions: ['pem'] }],
+    });
+    if (r.canceled || !r.filePath) return { canceled: true };
+    try {
+      const text = core.exportCert(fp, passphrase ? String(passphrase) : undefined);
+      // Lleva la clave privada: solo lo puede leer quien lo exporta.
+      fs.rmSync(r.filePath, { force: true });
+      fs.writeFileSync(r.filePath, text, { mode: 0o600 });
+      return { path: r.filePath };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  h('cert:remove', (fp: string) => core.removeCert(String(fp)));
   h('notify:add', (nick: string, note?: string) => core.addNotify(String(nick), String(note ?? '')));
   h('notify:remove', (nick: string) => core.removeNotify(String(nick)));
   h('notify:note', (nick: string, note: string) => core.setNotifyNote(String(nick), String(note ?? '')));

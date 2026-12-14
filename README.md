@@ -11,7 +11,8 @@ y soporte para el IRC moderno. Hecho con Electron y TypeScript. «Onda IRC» es 
 - **IRCv3**: TLS, autenticación SASL, hora del servidor, historial (`chathistory`), aviso de «está escribiendo» y reacciones.
   El historial cuenta también lo que pasó en el canal mientras no estabas (entradas, salidas, expulsiones, cambios de tema, de modos y de apodo) si el servidor ofrece `draft/event-playback`, sin tocar la lista de gente ni el tema de ahora, y al reconectar no repite lo que ya tenías delante, sea cual sea el servidor.
 - **DCC**: envío y recepción de archivos (también en modo pasivo, con `/dcc send -p`, para quien no puede recibir conexiones), reanudación de descargas interrumpidas y chat directo. Las ofertas entrantes nunca se aceptan solas.
-- **Contraseñas** de las redes guardadas cifradas con el almacén de claves del sistema, cuando está disponible.
+- **Contraseñas** de las redes y claves de los certificados guardadas cifradas con el almacén de claves del sistema, cuando está disponible.
+- **Certificados y operadores de red**, como ajuste de cada red y apagado por defecto: certificado propio (creado en Onda o importado), inicio de sesión con él y estado de operador al conectar. Ver [Certificados y operadores de red](#certificados-y-operadores-de-red).
 - **Uso diario**: reconexión automática volviendo a los canales abiertos, detección de conexiones caídas, lista de ignorados (`/ignore`),
   lista de avisos (*Herramientas → Lista de avisos…* o `/notify nick [nota]`: quién está en línea en cada red, con notas; MONITOR o, si el servidor no lo admite, ISON cada minuto como mIRC), comandos automáticos al conectar, lista de canales de la red (Ctrl+Mayús+J o `/list`) y búsqueda en la conversación (Ctrl+F).
 - **Registros** de conversación en texto plano, con buscador.
@@ -91,6 +92,52 @@ Como en mIRC, `/comando` no evalúa identificadores y `//comando` sí (`//echo -
 
 En la lista de usuarios: flechas, Inicio/Fin, escribir las primeras letras, Intro abre el privado, Ctrl+Espacio y Mayús+flechas seleccionan varios y Ctrl+A todos.
 
+## Certificados y operadores de red
+
+Es un ajuste de cada red y viene apagado: está plegado al final de los datos de la red («Certificado y operador de red») y solo hace falta donde te lo pidan. Para qué vale un certificado lo decide siempre quien administra el servidor, y cada programa de servidor lo configura a su manera; Onda se limita a presentarlo.
+
+- **Certificado**: «Crear uno» genera uno propio y enseña su **huella** (SHA-256, 64 caracteres), que es lo que hay que darle a quien administra la red. También se puede importar uno que ya tengas (un archivo PEM con su clave, o el certificado y la clave en dos archivos; si la clave lleva contraseña, la pide), exportarlo para llevarlo a otro equipo (con contraseña opcional) y eliminarlo. Un `.p12` o `.pfx` se convierte antes con `openssl pkcs12 -in mio.p12 -out certificado.pem -nodes`. El certificado solo se presenta en conexiones cifradas (TLS), y su clave se guarda cifrada con el almacén de claves del sistema cuando lo hay, en un archivo que solo puede leer tu usuario.
+- **Tu cuenta, sin contraseña** («Iniciar sesión en mi cuenta con el certificado», SASL EXTERNAL): da de alta la huella una vez con `/msg NickServ CERT ADD <huella>` y la red te reconocerá por el certificado. Si la red aún no lo conoce y hay una contraseña guardada, se entra con ella y se avisa.
+- **Operador de red**: guarda tu nombre de operador (y la contraseña, solo si la red la pide además) y Onda pide el estado al conectar. `/oper` a secas lo pide con esos datos; `/oper nombre contraseña` sigue valiendo. Si el servidor dice que no, se explica una vez y no se vuelve a pedir en cada reconexión hasta que cambies los datos. Mientras lo eres, la barra de estado dice «Operador de red» y el menú *Servidor* ofrece dejarlo.
+
+Lo que hay que apuntar en el servidor depende del programa que use la red. Con la huella que da Onda:
+
+**Ergo** (`ircd.yaml`):
+
+```yaml
+opers:
+    rogelio:
+        class: "server-admin"
+        certfp: "<huella>"
+        auto: true        # operador nada más conectar; sin esta línea se pide con /oper
+        # password: "…"   # en vez de «auto»: exigir además una contraseña (se genera con «ergo genpasswd»)
+```
+
+**UnrealIRCd** (`unrealircd.conf`), pidiéndolo con `/oper`:
+
+```
+oper rogelio {
+    class opers;
+    mask *@*;
+    password "<huella>" { certfp; };
+    operclass netadmin;
+}
+```
+
+O, para ser operador nada más conectar (este bloque no lleva contraseña):
+
+```
+security-group rogelio { certfp "<huella>"; }
+oper rogelio {
+    auto-login yes;
+    mask { security-group rogelio; }
+    operclass netadmin;
+    class opers;
+}
+```
+
+UnrealIRCd admite también la huella de la clave (`spkifp`), que Onda copia con «Copiar huella SPKI». En cualquier otro servidor la huella es la misma; lo que cambia es dónde se apunta.
+
 ## RogerNet (irc.rogertp.es)
 
 - Servidor Ergo; único puerto público: 6697 con TLS.
@@ -153,6 +200,7 @@ when the user starts or accepts a DCC transfer or chat, directly to the other pa
 - `src/core/irc` — protocolo, cliente y formato.
 - `src/core/msl` — intérprete de scripts mIRC.
 - `src/core/app.ts` — sesiones, comandos, DCC y registros (sin dependencias de Electron); `chanops.ts` (MODE y KICK agrupados, máscaras de veto) y `help.ts` (ayuda de los comandos).
+- `src/core/certs.ts` — certificados de cliente: crear, importar, exportar y huellas (el almacén, el inicio de sesión con certificado y el estado de operador están en `app.ts`).
 - `src/main` — ventana de Electron y puente seguro con la interfaz.
 - `src/renderer` — interfaz:
   - `app.ts`: ventanas flotantes, barras, entrada de texto, eventos y acciones de los menús.

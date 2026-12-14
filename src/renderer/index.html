@@ -54,6 +54,7 @@
     <button id="sb-nick" type="button" title="Cambiar de nick"></button>
     <span id="sb-lag" title="Retardo con el servidor"></span>
     <button id="sb-away" type="button" hidden title="Volver (dejar de estar ausente)">Ausente · volver</button>
+    <span id="sb-oper" hidden title="Tienes el estado de operador en esta red">Operador de red</span>
     <button id="sb-note" type="button" hidden></button>
     <span id="sb-live" role="status" aria-live="polite"></span>
     <span class="spacer"></span>
@@ -105,7 +106,36 @@
         <label class="check"><input name="autoconnect" type="checkbox"> Conectar al iniciar</label>
         <label class="full">Comandos al conectar (uno por línea)<textarea name="perform" rows="2" placeholder="/mode $me +x" spellcheck="false"></textarea></label>
       </div>
-      <p class="hint">Las contraseñas de las redes guardadas se cifran con el almacén de claves del sistema cuando está disponible.</p>
+      <details id="connect-oper" class="more">
+        <summary>Certificado y operador de red</summary>
+        <p class="hint">Solo si esta red te lo pide. Un certificado te identifica ante el servidor sin escribir nada: crea uno y dale su huella a quien administra la red, que es quien decide para qué vale (cada servidor lo configura a su manera).</p>
+        <div class="grid">
+          <div class="full field">
+            <label for="connect-cert">Certificado de esta red</label>
+            <div class="row">
+              <select name="cert" id="connect-cert"></select>
+              <button type="button" id="cert-create" title="Crea un certificado nuevo y lo deja elegido para esta red">Crear uno</button>
+              <button type="button" id="cert-import" title="Usa un certificado que ya tienes: el archivo PEM con su clave, o los dos archivos si van separados">Importar…</button>
+            </div>
+          </div>
+          <div id="cert-info" class="full cert-info" hidden>
+            <div class="cert-fp">Huella <code id="cert-fp" tabindex="0" aria-label="Huella del certificado"></code></div>
+            <div id="cert-meta" class="hint" role="status"></div>
+            <div id="cert-note" class="note" role="status" hidden></div>
+            <div class="row">
+              <button type="button" id="cert-copy" title="Copia la huella (SHA-256) para dársela a quien administra la red">Copiar huella</button>
+              <button type="button" id="cert-spki" title="Copia la otra huella que admiten algunos servidores: la de la clave (UnrealIRCd la llama spkifp)">Copiar huella SPKI</button>
+              <button type="button" id="cert-export" title="Guarda el certificado con su clave en un archivo, para llevarlo a otro equipo">Exportar…</button>
+              <button type="button" id="cert-remove" class="danger" title="Borra este certificado de Onda">Eliminar</button>
+            </div>
+          </div>
+          <label class="check full"><input name="saslExternal" type="checkbox"> Iniciar sesión en mi cuenta con el certificado</label>
+          <label>Nombre de operador <input name="operName" autocomplete="off" spellcheck="false" placeholder="el que te ha dado la red"></label>
+          <label>Contraseña de operador <input name="operPassword" type="password" autocomplete="off" placeholder="solo si la red la pide"></label>
+          <label class="check full"><input name="operAuto" type="checkbox" checked> Pedir el estado de operador al conectar</label>
+        </div>
+      </details>
+      <p class="hint">Las contraseñas y las claves de los certificados se cifran con el almacén de claves del sistema cuando está disponible.</p>
       <menu>
         <button type="button" value="cancel" class="close">Cancelar</button>
         <button type="submit" class="primary">Conectar</button>

@@ -5,19 +5,20 @@
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { CertError, Identity, certDetails, exportIdentity, generateIdentity, importIdentity } from './certs';
 import { DccChat, DccOffer, DccReceive, DccSend, parseDccOffer, parseDccResume } from './dcc';
-import { IrcClient, MessageEvent, PastEvent } from './irc/client';
+import { IrcClient, MessageEvent, PastEvent, SaslMech } from './irc/client';
 import { stripFormatting } from './irc/formatting';
-import { IrcMessage, ircLower } from './irc/message';
+import { IrcMessage, formatMessage, ircLower } from './irc/message';
 import { Logger } from './logs';
-import { describeNumeric } from './numerics';
+import { NumericView, describeNumeric } from './numerics';
 import { ServiceProfile, detectServices, isServiceBot, maskServiceSecret, presetById, serviceKey } from './services';
 import { helpLines } from './help';
 import { banMask, describeModes, isMask, kickLines, modeLines, modesPerLine, parseModeChanges, parsePrefix, targetsPerCommand } from './chanops';
 import { NETWORK_CATALOG } from './network-catalog';
 import { DialogView, MenuEntry, MslContext, MslEngine, MslHost, newContext, wildMatch } from './msl/engine';
 import {
-  BufferType, ChannelInfo, ChannelListEntry, DccInfo, LOCAL, Line, LineKind, NetworkConfig, NickEntry, NickInfo, STATUS, ScriptInfo, SessionInfo,
+  BufferType, CertInfo, ChannelInfo, ChannelListEntry, DccInfo, LOCAL, Line, LineKind, NetworkConfig, NickEntry, NickInfo, STATUS, ScriptInfo, SessionInfo,
   Settings, ModeListEntry, Snapshot, UiEvent,
 } from './types';
 
@@ -85,7 +86,33 @@ interface Session {
   presenceChecked: boolean;
   /** Sin MONITOR, se pregunta con ISON: los nicks de cada ISON enviado, en orden, hasta su respuesta (303). */
   isonAsked: string[][];
+  /** El último /OPER enviado, para entender la respuesta: si fue automático y con qué datos guardados (véase `operKey`). */
+  operAsked?: { at: number; auto: boolean; key: string };
+  /** Los datos de operador guardados que el servidor ya ha rechazado: con ellos no se vuelve a pedir al conectar. */
+  operRejected?: string;
 }
+
+/** Un certificado de cliente guardado, con su clave. */
+interface StoredCert {
+  fp: string;
+  name: string;
+  cert: string;
+  /** Clave privada en PEM. Vacía si no se ha podido descifrar: entonces `sealed` conserva lo que había en disco. */
+  key: string;
+  sealed?: string;
+  created: number;
+  expires: number;
+  keyType: string;
+  spki: string;
+}
+
+/** Espera tras entrar en la red antes de pedir el estado de operador (por si el servidor lo da él solo al ver el certificado). */
+export const OPER_DELAY = 1000;
+/** Margen para atribuir una respuesta del servidor al último /OPER enviado. */
+const OPER_REPLY_WINDOW = 30000;
+
+/** Los datos con los que una red pide el estado de operador (para saber si los ya rechazados han cambiado). */
+const operKey = (cfg: NetworkConfig): string => [cfg.operName ?? '', cfg.operPassword ?? '', cfg.tls ? cfg.cert ?? '' : ''].join('\n');
 
 /** Números de las listas de modos: entrada y fin de lista. */
 const MODE_LIST_NUMERICS: Record<string, { mode: string; end: boolean }> = {
@@ -171,7 +198,7 @@ export interface SecretCodec {
 }
 
 const SECRET_PREFIX = 'enc:v1:';
-const SECRET_FIELDS = ['password', 'saslPassword'] as const;
+const SECRET_FIELDS = ['password', 'saslPassword', 'operPassword'] as const;
 
 /** Red preconfigurada en la primera ejecución. */
 export const DEFAULT_NETWORK: NetworkConfig = {
@@ -197,6 +224,7 @@ export class AppCore extends EventEmitter implements MslHost {
   private varsTimer: NodeJS.Timeout | null = null;
   private secrets: SecretCodec | null;
   private windows = new Map<string, string>();
+  private certs: StoredCert[] = [];
 
   constructor(opts: { dataDir: string; downloadsDir?: string; version?: string; secrets?: SecretCodec }) {
     super();
@@ -257,6 +285,7 @@ export class AppCore extends EventEmitter implements MslHost {
     } catch {
       /* sin lista de usuarios */
     }
+    this.loadCerts();
   }
 
   private saveConfig(): void {
@@ -313,6 +342,156 @@ export class AppCore extends EventEmitter implements MslHost {
     this.saveConfig();
   }
 
+  // ------------------------------------------- certificados de cliente
+
+  /*
+   * Con un certificado, un servidor reconoce a quien se conecta sin que escriba nada: sirve para iniciar sesión
+   * en la cuenta (SASL EXTERNAL) y, sobre todo, para que la administración dé el estado de operador solo a quien
+   * presenta ese certificado. Lo que el servidor guarda es su huella; la clave privada no sale de aquí: se guarda
+   * cifrada como las contraseñas y la interfaz solo ve los datos de `CertInfo`.
+   */
+
+  private get certsFile(): string {
+    return path.join(this.rootDir, 'certs.json');
+  }
+
+  private loadCerts(): void {
+    let saved: unknown;
+    try {
+      saved = JSON.parse(fs.readFileSync(this.certsFile, 'utf8')).certs;
+    } catch {
+      return; // sin certificados guardados
+    }
+    for (const e of Array.isArray(saved) ? saved : []) {
+      if (!e || typeof e.cert !== 'string' || typeof e.key !== 'string') continue;
+      try {
+        const d = certDetails(e.cert);
+        if (this.certs.some((c) => c.fp === d.fingerprint)) continue;
+        const entry: StoredCert = {
+          fp: d.fingerprint, name: String(e.name ?? '').slice(0, 60) || d.subject || 'Certificado', cert: e.cert, key: e.key,
+          created: Number(e.created) || 0, expires: d.expires, keyType: d.keyType, spki: d.spki,
+        };
+        if (e.key.startsWith(SECRET_PREFIX)) {
+          try {
+            if (!this.secrets) throw new Error('sin almacén de claves');
+            entry.key = this.secrets.decrypt(e.key.slice(SECRET_PREFIX.length));
+          } catch {
+            // No se puede abrir ahora (otro equipo, o el almacén de claves del sistema no responde): no se usa,
+            // pero tampoco se tira; lo cifrado se conserva tal cual por si vuelve a poder abrirse.
+            entry.key = '';
+            entry.sealed = e.key;
+          }
+        }
+        this.certs.push(entry);
+      } catch {
+        /* entrada ilegible: se ignora */
+      }
+    }
+  }
+
+  private saveCerts(): void {
+    const certs = this.certs.map((c) => ({
+      fp: c.fp, name: c.name, created: c.created, cert: c.cert,
+      key: c.sealed ?? (this.secrets ? SECRET_PREFIX + this.secrets.encrypt(c.key) : c.key),
+    }));
+    // Se escribe aparte y se cambia de nombre: un corte a medias no puede dejar el archivo de claves a medio escribir.
+    const tmp = this.certsFile + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ certs }, null, 2), { mode: 0o600 });
+    try {
+      fs.chmodSync(tmp, 0o600);
+    } catch {
+      /* sistemas sin permisos de archivo */
+    }
+    fs.renameSync(tmp, this.certsFile);
+  }
+
+  private certInfo(c: StoredCert): CertInfo {
+    return { fp: c.fp, spki: c.spki, name: c.name, expires: c.expires, created: c.created, keyType: c.keyType, ...(c.key ? {} : { locked: true }) };
+  }
+
+  listCerts(): CertInfo[] {
+    return this.certs.map((c) => this.certInfo(c));
+  }
+
+  /** El certificado y la clave con esa huella, si están guardados y la clave se puede usar. */
+  private identityOf(fp: string | undefined): Identity | null {
+    const c = fp ? this.certs.find((x) => x.fp === fp) : undefined;
+    return c?.key ? { cert: c.cert, key: c.key } : null;
+  }
+
+  private addCert(id: Identity, name: string): CertInfo {
+    const d = certDetails(id.cert);
+    const label = String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || d.subject || 'Certificado';
+    const old = this.certs.find((c) => c.fp === d.fingerprint);
+    const entry: StoredCert = { fp: d.fingerprint, name: old?.name ?? label, cert: id.cert, key: id.key, created: old?.created ?? Date.now(), expires: d.expires, keyType: d.keyType, spki: d.spki };
+    // Importar otra vez el mismo certificado no lo duplica (y devuelve la clave a uno que no se podía abrir).
+    this.certs = old ? this.certs.map((c) => (c === old ? entry : c)) : [...this.certs, entry];
+    this.saveCerts();
+    this.ui({ type: 'certs', certs: this.listCerts() });
+    return this.certInfo(entry);
+  }
+
+  /** Crea un certificado nuevo (con su clave) y lo guarda. `name` es solo para reconocerlo en la lista. */
+  createCert(name: string): CertInfo {
+    return this.addCert(generateIdentity(), name);
+  }
+
+  /**
+   * Guarda un certificado traído de fuera: el texto de uno o varios archivos PEM que, entre todos, traen el
+   * certificado y su clave. Lanza `CertError` (con `code`) si falta algo, no casan o la clave pide contraseña.
+   */
+  importCert(texts: string[], name: string, passphrase?: string): CertInfo {
+    return this.addCert(importIdentity(texts, passphrase), name);
+  }
+
+  /** Importa un certificado de los archivos elegidos por el usuario: uno con todo, o el certificado y su clave por separado. */
+  importCertFiles(files: string[], passphrase?: string): CertInfo {
+    if (!files.length || files.length > 8) throw new CertError('formato', 'Elige el archivo del certificado y, si va aparte, el de su clave.');
+    const texts = files.map((f) => {
+      const base = path.basename(f);
+      let data: string;
+      try {
+        if (fs.statSync(f).size > 512 * 1024) throw new CertError('formato', `«${base}» es demasiado grande para ser un certificado.`);
+        data = fs.readFileSync(f, 'latin1'); // un PEM es texto ASCII; así un archivo binario se reconoce sin estropearlo
+      } catch (err) {
+        throw err instanceof CertError ? err : new CertError('formato', `No se puede leer «${base}».`);
+      }
+      if (!data.includes('-----BEGIN ')) {
+        // Un almacén PKCS#12 (.p12, .pfx) o un certificado en DER son binarios: aquí se leen los de texto (PEM).
+        throw new CertError('formato', /\.(p12|pfx)$/i.test(f) || data.charCodeAt(0) === 0x30
+          ? `«${base}» no está en formato PEM. Si es un archivo .p12 o .pfx, conviértelo antes con: openssl pkcs12 -in ${base} -out certificado.pem -nodes`
+          : `«${base}» no contiene un certificado ni una clave en formato PEM.`);
+      }
+      return data;
+    });
+    return this.importCert(texts, path.basename(files[0]!).replace(/\.[^.]+$/, ''), passphrase);
+  }
+
+  /** El certificado y su clave en un solo texto PEM, para llevarlo a otro equipo; con contraseña, la clave va cifrada. */
+  exportCert(fp: string, passphrase?: string): string {
+    const id = this.identityOf(fp);
+    if (!id) throw new CertError('sin-clave', 'Ese certificado no está guardado o su clave no se puede abrir en este equipo.');
+    return exportIdentity(id, passphrase);
+  }
+
+  /** Borra un certificado guardado. Las redes que lo usaban se quedan sin certificado. */
+  removeCert(fp: string): void {
+    if (!this.certs.some((c) => c.fp === fp)) return;
+    this.certs = this.certs.filter((c) => c.fp !== fp);
+    this.saveCerts();
+    const without = (n: NetworkConfig): NetworkConfig => {
+      const { cert: _cert, saslExternal: _external, ...rest } = n;
+      return rest;
+    };
+    if (this.networks.some((n) => n.cert === fp)) {
+      this.networks = this.networks.map((n) => (n.cert === fp ? without(n) : n));
+      this.saveConfig();
+      this.ui({ type: 'networks', networks: this.networks });
+    }
+    for (const s of this.sessions.values()) if (s.cfg.cert === fp) s.cfg = without(s.cfg);
+    this.ui({ type: 'certs', certs: this.listCerts() });
+  }
+
   // ---------------------------------------------------------- interfaz
 
   private ui(ev: UiEvent): void {
@@ -333,6 +512,7 @@ export class AppCore extends EventEmitter implements MslHost {
       })),
       settings: this.settings,
       networks: this.networks,
+      certs: this.listCerts(),
       dccs: [...this.dccs.values()].map((d) => d.info),
       windows: [...this.windows.values()],
       dialogs: [...this.engine.dialogs.values()],
@@ -628,11 +808,16 @@ export class AppCore extends EventEmitter implements MslHost {
     this.active = { sid, buffer: STATUS };
     this.wire(s);
     this.note(sid, STATUS, `Conectando a ${cfg.host}:${cfg.port}${cfg.tls ? ' (TLS)' : ''}…`);
+    this.certNote(s);
     s.client.connect();
     return sid;
   }
 
   private makeClient(cfg: NetworkConfig): IrcClient {
+    // El certificado de la red se presenta siempre que la conexión sea cifrada; con qué fin lo decide el servidor.
+    const id = cfg.tls ? this.identityOf(cfg.cert) : null;
+    const external = !!(id && cfg.saslExternal);
+    const plain = !!(cfg.saslAccount && cfg.saslPassword);
     return new IrcClient({
       host: cfg.host,
       port: cfg.port,
@@ -642,10 +827,62 @@ export class AppCore extends EventEmitter implements MslHost {
       username: cfg.username || this.settings.username,
       realname: cfg.realname || this.settings.realname,
       password: cfg.password || undefined,
-      sasl: cfg.saslAccount && cfg.saslPassword ? { account: cfg.saslAccount, password: cfg.saslPassword } : undefined,
+      clientCert: id ?? undefined,
+      sasl: external || plain ? { account: cfg.saslAccount, password: cfg.saslPassword, external } : undefined,
       autojoin: cfg.autojoin,
       version: this.version,
     });
+  }
+
+  /** Avisa si la red tiene un certificado que no se va a presentar, para que se entienda lo que el servidor diga después. */
+  private certNote(s: Session): void {
+    if (!s.cfg.cert) return;
+    if (!s.cfg.tls) this.error(s.sid, STATUS, 'Esta red tiene un certificado, pero solo se presenta en conexiones seguras: activa TLS en los datos de la red.');
+    else if (!this.identityOf(s.cfg.cert)) this.error(s.sid, STATUS, 'El certificado de esta red no se puede usar (ya no está guardado o su clave no se puede abrir): se conecta sin él.');
+  }
+
+  /**
+   * Pide el estado de operador de red. Si los datos son los guardados en la red, `stored` permite recordar un
+   * rechazo y no volver a pedirlo en cada reconexión: cada intento fallido queda anotado en el servidor.
+   */
+  private sendOper(s: Session, name: string, password: string, auto: boolean, stored: boolean): void {
+    s.operAsked = { at: Date.now(), auto, key: stored ? operKey(s.cfg) : '' };
+    s.client.send(formatMessage('OPER', password ? [name, password] : [name]));
+  }
+
+  /**
+   * Al terminar de entrar en una red con datos de operador se pide el estado, salvo que el servidor ya lo haya
+   * dado él solo al ver el certificado (Ergo con `auto`, UnrealIRCd con `auto-login`) o que ya haya rechazado
+   * estos mismos datos.
+   */
+  private autoOper(s: Session): void {
+    const c = s.client;
+    if (!s.cfg.operName || s.cfg.operAuto === false || s.operRejected === operKey(s.cfg)) return;
+    setTimeout(() => {
+      if (this.sessions.get(s.sid) !== s || s.client !== c || !c.registered || c.userModes.includes('o')) return;
+      this.sendOper(s, s.cfg.operName!, s.cfg.operPassword ?? '', true, true);
+    }, OPER_DELAY).unref();
+  }
+
+  /** La respuesta del servidor a un /OPER: apunta lo que significa y devuelve cómo contarlo (o null si no lo es). */
+  private operReply(s: Session, msg: IrcMessage): NumericView | null {
+    const asked = s.operAsked && Date.now() - s.operAsked.at < OPER_REPLY_WINDOW ? s.operAsked : undefined;
+    if (msg.command === '381') {
+      s.operAsked = undefined;
+      s.operRejected = undefined;
+      return { where: asked && !asked.auto ? 'active' : 'status', text: 'Ya eres operador de esta red.', kind: 'info' };
+    }
+    // 491: no hay operador con ese nombre para ti. 464: contraseña (o certificado) incorrectos; también lo usa
+    // el servidor para su propia contraseña de entrada, así que solo cuenta si se acaba de pedir.
+    if (msg.command !== '491' && !(msg.command === '464' && asked)) return null;
+    s.operAsked = undefined;
+    if (asked?.key) s.operRejected = asked.key;
+    const said = (msg.params[msg.params.length - 1] ?? '').replace(/[.\s]+$/, '');
+    const check = s.cfg.tls && s.cfg.cert
+      ? 'Comprueba con quien administra la red tu nombre de operador y que la huella de tu certificado es la que tiene dada de alta.'
+      : 'Comprueba el nombre y la contraseña de operador.';
+    const again = asked?.auto ? ' No se volverá a pedir al conectar hasta que cambies esos datos o escribas /oper.' : '';
+    return { where: 'active', kind: 'error', text: `El servidor no te ha dado el estado de operador${said ? ` (${said})` : ''}. ${check}${again}` };
   }
 
   private reconnect(s: Session): void {
@@ -660,6 +897,7 @@ export class AppCore extends EventEmitter implements MslHost {
     this.ui({ type: 'session', ...this.sessionInfo(s) });
     this.wire(s);
     this.note(s.sid, STATUS, `Conectando a ${s.cfg.host}:${s.cfg.port}…`);
+    this.certNote(s);
     s.client.connect();
   }
 
@@ -699,9 +937,18 @@ export class AppCore extends EventEmitter implements MslHost {
 
     c.on('error', (err: Error) => this.error(sid, STATUS, `Error de conexión: ${err.message}`));
     c.on('servererror', (text: string) => this.error(sid, STATUS, `El servidor cerró la conexión: ${text}`));
-    c.on('sasl', (ok: boolean, text: string) =>
-      ok ? this.note(sid, STATUS, 'Autenticación SASL correcta') : this.error(sid, STATUS, `Falló la autenticación SASL: ${text}`),
-    );
+    c.on('sasl', (ok: boolean, text: string, mech: SaslMech = 'PLAIN', failed: SaslMech[] = []) => {
+      // Para que el servidor reconozca el certificado hay que darlo de alta una vez en la cuenta.
+      const enroll = `Para darlo de alta, inicia sesión con tu contraseña y escribe: /msg NickServ CERT ADD ${s.cfg.cert ?? ''}`.trim();
+      if (ok) {
+        if (mech === 'PLAIN' && failed.includes('EXTERNAL')) this.note(sid, STATUS, `Esta red aún no conoce tu certificado: se ha iniciado sesión con la contraseña. ${enroll}`);
+        this.note(sid, STATUS, mech === 'EXTERNAL' ? 'Autenticación con tu certificado correcta' : 'Autenticación SASL correcta');
+      } else if (!text) {
+        this.error(sid, STATUS, mech === 'EXTERNAL' ? 'Este servidor no admite iniciar sesión con certificado.' : 'Este servidor no admite iniciar sesión con contraseña (SASL PLAIN).');
+      } else if (mech === 'EXTERNAL') {
+        this.error(sid, STATUS, `El servidor no ha reconocido tu certificado para iniciar sesión: ${text}. ${enroll}`);
+      } else this.error(sid, STATUS, `Falló la autenticación SASL: ${text}`);
+    });
     c.on('loggedin', (account: string) => {
       this.note(sid, STATUS, `Sesión iniciada como ${account}`);
       // Tras /register, la cuenta se guarda en la red para identificarse sola (SASL) en adelante.
@@ -851,8 +1098,10 @@ export class AppCore extends EventEmitter implements MslHost {
         if (c.isupport.MONITOR !== undefined) c.send(`MONITOR + ${this.settings.notify.join(',')}`);
         else this.pollIson(s);
       }
+      if (msg.command === '376' || msg.command === '422') this.autoOper(s);
+      const oper = this.operReply(s, msg);
       const r = this.engine.fire('RAW', base({ numeric: msg.command, rawmsg: msg.raw, text: msg.params.join(' ') }), true);
-      const view = r.haltdef ? null : describeNumeric(msg);
+      const view = r.haltdef ? null : oper ?? describeNumeric(msg);
       if (view) {
         // WHOIS y similares a la ventana activa de esta conexión; datos de canal a su canal.
         const here = this.active.sid === sid && s.buffers.has(ircLower(this.active.buffer)) ? this.active.buffer : STATUS;
@@ -1576,6 +1825,15 @@ export class AppCore extends EventEmitter implements MslHost {
         if (soft.includes('ergo') || soft.includes('oragono')) s!.client.send(`KLINE ANDKILL ${dur ? `duration ${dur} ` : ''}*!*@${host} ${reason}`);
         else if (soft.includes('unreal') || soft.includes('inspircd')) s!.client.send(`KLINE *@${host} ${dur || '0'} :${reason}`);
         else s!.client.send(`KLINE ${minutes ? minutes + ' ' : ''}*@${host} :${reason}`);
+        return true;
+      }
+      case 'oper': {
+        // /oper a secas usa los datos de operador guardados en la red; con argumentos, exactamente lo escrito.
+        if (!online()) return fail('No estás conectado');
+        const name = toks[0] ?? s!.cfg.operName ?? '';
+        if (!name) return fail('Uso: /oper nombre [contraseña]  (o guarda tu nombre de operador en los datos de esta red y escribe solo /oper)');
+        if (/o/.test(s!.client.userModes)) return fail('Ya eres operador de esta red.');
+        this.sendOper(s!, name, toks.length ? tail(1) : s!.cfg.operPassword ?? '', false, !toks.length);
         return true;
       }
       case 'whois':

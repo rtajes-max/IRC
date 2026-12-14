@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { MenuItem, accessKeyConflicts, normalizeItem, parseLabel } from '../src/renderer/menu-model';
 import { BAR_MENUS, BarContext, barMenu } from '../src/renderer/menubar';
@@ -140,6 +141,10 @@ const VARIANTS: BarContext[] = [
   ctx({ net: undefined, chan: undefined, active: { kind: 'console', name: '*' }, servicesNet: undefined }),
   ctx({ chan: { name: '#a&b', joinParts: 'none' }, active: { kind: 'channel', name: '#a&b' } }),
   ctx({ chan: undefined, active: { kind: 'query', name: 'ana' }, dccCount: 2 }),
+  // Operador de red: con datos para pedirlo, siéndolo ya, y sin conexión.
+  ctx({ net: { name: 'PruebaNet', state: 'connected', away: false, oper: 'can' } }),
+  ctx({ net: { name: 'PruebaNet', state: 'connected', away: false, oper: 'is' } }),
+  ctx({ net: { name: 'PruebaNet', state: 'disconnected', away: false, oper: 'can' } }),
 ];
 
 /** Une las variantes de un menú en un solo nivel (con submenús ya resueltos) para comprobar las letras. */
@@ -220,6 +225,24 @@ describe('barra de menús', () => {
     expect(off).not.toContain('&Mi cuenta');
   });
 
+  it('Servidor: el estado de operador solo sale en las redes donde lo eres o tienes datos para pedirlo', () => {
+    const items = (c: BarContext) => barMenu('servidor', c).map((i) => normalizeItem(i)).filter(Boolean);
+    const oper = (c: BarContext) => items(c).filter((i) => /operador/.test(i!.label));
+    expect(oper(ctx())).toEqual([]);
+    expect(oper(VARIANTS[1])).toEqual([]);
+    const can = oper(ctx({ net: { name: 'PruebaNet', state: 'connected', away: false, oper: 'can' } }));
+    expect(can.map((i) => [i!.label, i!.disabled])).toEqual([['&Pedir el estado de operador', undefined]]);
+    const off = oper(ctx({ net: { name: 'PruebaNet', state: 'disconnected', away: false, oper: 'can' } }));
+    expect(off.map((i) => [i!.label, i!.disabled])).toEqual([['&Pedir el estado de operador', 'Sin conexión']]);
+    const is = oper(ctx({ net: { name: 'PruebaNet', state: 'connected', away: false, oper: 'is' } }));
+    expect(is.map((i) => i!.label)).toEqual(['De&jar el estado de operador']);
+    const ran: string[] = [];
+    const spy = (o: 'can' | 'is'): BarContext => ctx({ run: (id) => void ran.push(id), net: { name: 'PruebaNet', state: 'connected', away: false, oper: o } });
+    void oper(spy('can'))[0]!.run!();
+    void oper(spy('is'))[0]!.run!();
+    expect(ran).toEqual(['oper', 'deoper']);
+  });
+
   it('Canal en gris (con el motivo) fuera de un canal; Entrar y Lista siempre activos', () => {
     const items = barMenu('canal', VARIANTS[5]).map((i) => normalizeItem(i)).filter(Boolean);
     const enabled = items.filter((i) => !i!.disabled && !i!.header).map((i) => parseLabel(i!.label).text);
@@ -245,6 +268,29 @@ describe('barra de menús', () => {
         walk(barMenu(name, c));
       }
     }
+  });
+
+  it('toda acción que lanza la barra existe en la tabla de acciones de la interfaz', () => {
+    // La barra solo conoce el nombre de la acción: si falta en la tabla, la entrada del menú no hace nada.
+    const src = fs.readFileSync('src/renderer/app.ts', 'utf8');
+    const from = src.indexOf('const ACTIONS');
+    const table = src.slice(from, src.indexOf('\n};', from));
+    const known = new Set([...table.matchAll(/^  ([A-Za-z]\w*): /gm)].map((m) => m[1]));
+    for (let n = 1; n <= 9; n++) known.add(`win${n}`);
+    expect(known.has('servers')).toBe(true);
+    const used = new Set<string>();
+    const walk = (list: MenuItem[]) => {
+      for (const raw of list) {
+        const it = normalizeItem(raw);
+        if (!it || it.header) continue;
+        const sub = typeof it.items === 'function' ? it.items() : it.items;
+        if (Array.isArray(sub)) walk(sub);
+        else it.run?.();
+      }
+    };
+    for (const name of BAR_MENUS) for (const c of VARIANTS) walk(barMenu(name, { ...c, run: (id) => void used.add(id) }));
+    expect(used.size).toBeGreaterThan(40);
+    expect([...used].filter((id) => !known.has(id))).toEqual([]);
   });
 
   it('los atajos que enseñan los menús salen de la tabla', () => {

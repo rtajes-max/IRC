@@ -29,6 +29,8 @@ export interface BarContext {
     name: string;
     state: 'connecting' | 'connected' | 'disconnected';
     away: boolean;
+    /** Operador de red: `is` si ya lo eres en esta red; `can` si la red tiene guardados tus datos de operador. Sin ello, no aparece. */
+    oper?: 'is' | 'can';
     /** Submenú «Mi cuenta» (servicios de nicks) y el bot que lo atiende; sin él, no aparece. */
     account?: { bot: string; items: MenuItem[] | (() => MenuItem[]) };
   };
@@ -93,6 +95,9 @@ export function barMenu(name: BarMenu, c: BarContext): MenuItem[] {
         { label: 'Cambiar de &nick…', run: run('nick') },
         { label: '&Ausente', checked: !!net?.away, key: key('away'), run: run('away'), disabled: net?.state === 'connected' ? undefined : 'Sin conexión' },
       );
+      if (net?.oper) items.push(net.oper === 'is'
+        ? { label: 'De&jar el estado de operador', run: run('deoper') }
+        : { label: '&Pedir el estado de operador', run: run('oper'), disabled: net.state === 'connected' ? undefined : 'Sin conexión' });
       if (net?.account) items.push({ label: '&Mi cuenta', hint: net.account.bot, items: net.account.items });
       items.push(null, { label: 'Sa&lir de Onda', key: key('quit'), run: run('quit') });
       return items;

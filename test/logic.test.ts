@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  FORMAT_CODES, countsAsUnread, formatCode, historyStep, inputIgnores, nextSort, normalizeChannels, pushRecent, shouldComplete, visibleChannels, withMention,
+  FORMAT_CODES, certLabel, certMeta, countsAsUnread, formatCode, historyStep, inputIgnores, nextSort, normalizeChannels, pushRecent, shouldComplete, visibleChannels, withMention,
 } from '../src/renderer/logic';
 
 const k = (key: string, mods: Partial<{ ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }> = {}) => ({
@@ -138,5 +138,19 @@ describe('lista de canales', () => {
     expect(nextSort({ key: 'users', dir: -1 }, 'users')).toEqual({ key: 'users', dir: 1 });
     expect(nextSort({ key: 'users', dir: -1 }, 'name')).toEqual({ key: 'name', dir: 1 });
     expect(nextSort({ key: 'name', dir: 1 }, 'users')).toEqual({ key: 'users', dir: -1 });
+  });
+});
+
+describe('certificados de cliente en la interfaz', () => {
+  const fp = '606e0f27e4701bb299e8f86f7015bbf726164f9d14d04ff85cab73d26cbb1388';
+  it('se nombran por su nombre y el principio de la huella', () => {
+    expect(certLabel({ name: 'RogerNet', fp })).toBe('RogerNet · 606e0f27…');
+    expect(certLabel({ name: 'RogerNet', fp, locked: true })).toBe('RogerNet · 606e0f27… (no disponible)');
+  });
+  it('sus datos en una línea: clave, cuándo se guardó y hasta cuándo vale', () => {
+    const created = new Date(2026, 11, 14, 10).getTime();
+    const expires = new Date(2046, 11, 9, 10).getTime();
+    expect(certMeta({ keyType: 'ECDSA P-256', created, expires }, created)).toBe('ECDSA P-256 · guardado el 14/12/2026 · vale hasta el 09/12/2046');
+    expect(certMeta({ keyType: 'RSA 2048', created: 0, expires }, expires + 1)).toBe('RSA 2048 · caducó el 09/12/2046');
   });
 });

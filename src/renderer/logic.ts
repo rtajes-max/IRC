@@ -134,3 +134,23 @@ export function nextSort(cur: ChanSort, key: ChanSortKey): ChanSort {
   if (cur.key === key) return { key, dir: cur.dir === 1 ? -1 : 1 };
   return { key, dir: key === 'users' ? -1 : 1 };
 }
+
+// ------------------------------------------------------------- certificados de cliente
+
+const shortDate = (ms: number): string => {
+  const d = new Date(ms);
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+};
+
+/** Cómo se nombra un certificado guardado en una lista: su nombre y el principio de la huella, que es lo que distingue a dos con el mismo nombre. */
+export function certLabel(c: { name: string; fp: string; locked?: boolean }): string {
+  return `${c.name} · ${c.fp.slice(0, 8)}…${c.locked ? ' (no disponible)' : ''}`;
+}
+
+/** Los datos de un certificado en una línea: su clave, cuándo se guardó y hasta cuándo vale. */
+export function certMeta(c: { keyType: string; created: number; expires: number }, now = Date.now()): string {
+  const parts = [c.keyType];
+  if (c.created) parts.push(`guardado el ${shortDate(c.created)}`);
+  parts.push(c.expires < now ? `caducó el ${shortDate(c.expires)}` : `vale hasta el ${shortDate(c.expires)}`);
+  return parts.join(' · ');
+}
