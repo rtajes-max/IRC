@@ -31,8 +31,12 @@ dependencies {
 }
 
 tasks.test {
+    // Las pruebas contra un servidor de verdad dependen de a cuál se apunte, y van contando lo que ven.
+    val live = listOf("ONDA_REAL", "ONDA_ERGO", "ONDA_ERGO_TLS").associateWith { System.getenv(it) ?: "" }
+    inputs.properties(live)
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        showStandardStreams = live.values.any { it.isNotEmpty() }
     }
 }

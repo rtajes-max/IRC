@@ -68,6 +68,22 @@ aceptadas). Desde esta carpeta:
 
 Las mismas comprobaciones corren en GitHub con cada cambio (`.github/workflows/android.yml`).
 
+### Contra el servidor de verdad
+
+El motor se prueba también contra `irc.rogertp.es` (RogerNet, que usa UnrealIRCd): dos personas de prueba entran en
+un canal de usar y tirar, se escriben por el canal y por privado, una se va y recupera al volver lo que se dijo
+mientras tanto. La primera entra con un certificado creado en la app y se comprueba que el servidor ve su misma
+huella. No registra cuentas ni pide el estado de operador.
+
+```sh
+ONDA_REAL=irc.rogertp.es:6697 ./gradlew :core:test --tests '*RealTest*'
+```
+
+En GitHub es el flujo «Servidor real (Android)» (`.github/workflows/android-servidor-real.yml`): se lanza a mano
+desde Actions y solo cuando cambia la propia prueba, no con cada cambio.
+
+### Contra un Ergo en local
+
 Para probar el motor contra un servidor [Ergo](https://ergo.chat) de verdad, arranca uno en local e indica dónde
 escucha; sin estas variables, esas pruebas se saltan:
 
