@@ -57,11 +57,14 @@ npm install
 npm start        # compila y abre la aplicación
 npm test         # pruebas (las de integración usan ngircd si está instalado)
 npm run dist     # genera el instalador del sistema en el que se ejecuta (carpeta release/)
-npm run smoke    # prueba de humo contra irc.rogertp.es (conecta, entra en #onda-prueba, envía y sale)
+npm run smoke    # prueba de humo contra irc.rogertp.es (dos personas de prueba entran en #onda-prueba, se escriben y salen)
 ```
 
-`npm run smoke -- servidor [puerto] [--plain] [--nick N] [--channel #c]` prueba otro servidor; con `--account cuenta` y la
-variable de entorno `ONDA_SMOKE_PASSWORD` comprueba también la autenticación SASL.
+`npm run smoke -- servidor [puerto] [--plain] [--nick N] [--channel #c] [--traza]` prueba otro servidor; con `--account cuenta` y la
+variable de entorno `ONDA_SMOKE_PASSWORD` comprueba también la autenticación SASL. La prueba usa el mismo núcleo que la
+aplicación: presenta un certificado de cliente recién creado y comprueba que el servidor ve la misma huella que enseña Onda;
+no registra cuentas ni pide el estado de operador. En GitHub es el flujo «Servidor real» (Actions → «Servidor real» →
+«Run workflow»), que sale contra `irc.rogertp.es` desde las máquinas de GitHub.
 
 Los instaladores de Windows (`.exe`), macOS (`.dmg`) y Linux (`.AppImage`) los genera el flujo «Instaladores» de GitHub Actions:
 al publicar una etiqueta `v*` se adjuntan a la versión, y también se puede lanzar a mano. No están firmados, así que
