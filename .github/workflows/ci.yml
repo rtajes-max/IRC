@@ -12,7 +12,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: sudo apt-get update && sudo apt-get install -y ngircd
+      # ngircd sale de los repositorios de Ubuntu. Si al refrescar falla alguno ajeno de los que trae la imagen
+      # del ejecutor (ha pasado con el de Microsoft, con un 403), no es motivo para dejar de probar.
+      - run: sudo apt-get update || true
+      - run: sudo apt-get install -y ngircd
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
