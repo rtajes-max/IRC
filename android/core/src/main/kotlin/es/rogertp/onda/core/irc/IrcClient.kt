@@ -140,6 +140,9 @@ class IrcClient(
     private val saslQueue = ArrayDeque<SaslMech>()
     private val rejected = ArrayList<SaslMech>()
     private var saslTrying: SaslMech? = null
+
+    /** El servidor ya ha dicho que no a un intento de iniciar sesión, y puede repetirlo al terminar de entrar. */
+    private var saslRefused = false
     private var externalPlanned = false
 
     /** La forma de iniciar sesión que se está probando ahora mismo. */
@@ -396,10 +399,17 @@ class IrcClient(
             "900" -> account = msg.param(2)
             "903" -> {
                 if (saslInProgress) saslDone = saslTrying
+                saslRefused = false
                 endSasl()
             }
             "907" -> endSasl()
             "902", "904", "905", "906" -> {
+                // UnrealIRCd, tras decir que no (904), da el intento por cancelado (906) al terminar de entrar: es el
+                // mismo fallo, que ya está contado, y no otro.
+                if (msg.command == "906" && !saslInProgress && saslRefused) {
+                    saslRefused = false
+                    return
+                }
                 if (saslInProgress) {
                     saslTrying?.let { rejected += it }
                     // Si queda otra forma de entrar (la contraseña, tras no valer el certificado), se prueba antes
@@ -408,6 +418,7 @@ class IrcClient(
                         nextSasl()
                         return
                     }
+                    saslRefused = msg.command != "906"
                 }
                 saslFailed = true
                 endSasl()
@@ -545,6 +556,8 @@ class IrcClient(
             if (saslInProgress && !closed) {
                 saslTrying?.let { rejected += it }
                 saslFailed = true
+                // Se entra sin esperar más: el servidor dará el intento por cancelado, y eso ya está contado.
+                saslRefused = true
                 endSasl()
             }
         }

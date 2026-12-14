@@ -97,6 +97,19 @@ class OperatorTest {
 
     private fun opers(ircd: FakeIrcd): List<String> = ircd.received.filter { it.startsWith("OPER") }
 
+    /**
+     * Los errores que hay en la consola cuando ya ha llegado todo lo que el servidor dice al entrar: tras una ida y
+     * vuelta con él (entrar en un canal y recibir quién hay) y una línea más en la consola, que sale detrás de todo
+     * lo anterior.
+     */
+    private suspend fun errorsAfterEntering(e: ChatEngine): List<String> {
+        e.join("pruebas", "#sala")
+        e.buffer(BufferId.of("pruebas", "#sala")).await { it != null && it.users.isNotEmpty() }
+        e.send(STATUS, "PING fin")
+        console(e) { it.contains("→ PING fin") }
+        return e.buffer(STATUS).value!!.lines.filter { it.kind == LineKind.ERROR }.map { it.text }
+    }
+
     @After
     fun tearDown() {
         for (e in engines) e.shutdown()
@@ -407,6 +420,34 @@ class OperatorTest {
     }
 
     @Test
+    fun `si el servidor repite al entrar que no ha habido sesion, se cuenta una sola vez`() = test {
+        // UnrealIRCd: tras el «no» (904), al terminar de entrar da el intento por cancelado (906).
+        val ircd = ircd().also { it.unreal = true }
+        val e = engine()
+        val cert = e.certs.create("Cuenta")
+        connect(e, network(ircd).copy(cert = cert.fp, saslExternal = true))
+        val text = "El servidor no ha reconocido tu certificado para iniciar sesión."
+        console(e) { it.any { t -> t.startsWith(text) } }
+        assertEquals(
+            listOf("SASL authentication failed", "$text Para darlo de alta, inicia sesión con tu contraseña y escribe: /msg NickServ CERT ADD ${cert.fp}", NO_MOTD),
+            errorsAfterEntering(e),
+        )
+    }
+
+    @Test
+    fun `una contrasena que no vale tambien se cuenta una sola vez, aunque el servidor lo repita`() = test {
+        val ircd = ircd().also {
+            it.unreal = true
+            it.plainOk = false
+        }
+        val e = engine()
+        connect(e, network(ircd).copy(saslAccount = "cuenta", saslPassword = "mala"))
+        val text = "No se ha podido iniciar sesión con la cuenta «cuenta». Revisa el nombre y la contraseña en los datos de la red."
+        console(e) { it.contains(text) }
+        assertEquals(listOf("SASL authentication failed", text, NO_MOTD), errorsAfterEntering(e))
+    }
+
+    @Test
     fun `si la contrasena de repuesto tampoco vale, lo dice de la cuenta`() = test {
         val ircd = ircd().also { it.plainOk = false }
         val e = engine()
@@ -596,5 +637,8 @@ class OperatorTest {
     private companion object {
         val STATUS = BufferId.status("pruebas")
         const val OPER_DELAY = 150L
+
+        /** Lo que el servidor de pruebas dice en vez del mensaje del día (un 422, que la consola enseña como error). */
+        const val NO_MOTD = "No hay mensaje del día"
     }
 }

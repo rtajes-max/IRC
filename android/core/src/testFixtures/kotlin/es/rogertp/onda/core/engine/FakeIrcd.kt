@@ -118,6 +118,9 @@ class FakeIrcd(
         var welcomed = false
         var negotiating = false
 
+        /** Se ha empezado a iniciar sesión y no se ha conseguido (todavía). */
+        var saslOpen = false
+
         /** Huella (SHA-256) del certificado con el que se ha presentado el cliente; null si no ha presentado ninguno. */
         @Volatile
         var certfp: String? = null
@@ -170,6 +173,9 @@ class FakeIrcd(
             num("004", "irc.prueba $version iow biklmnopstv")
             num("005", "PREFIX=(qaohv)~&@%+ CHANTYPES=# CHANMODES=beI,k,l,imnpst NETWORK=Pruebas MODES=4 :are supported by this server")
             num("422", ":No hay mensaje del día")
+            // UnrealIRCd: un inicio de sesión empezado y no conseguido se da por cancelado al terminar de entrar,
+            // aunque ya se haya dicho que no con un 904.
+            if (unreal && saslOpen) num("906", ":SASL authentication aborted")
             // Como Ergo con «auto» o UnrealIRCd con «auto-login»: a quien llega con el certificado de un operador, se le da sin pedirlo.
             if (certfp != null && opers.values.any { it.auto && it.certfp == certfp }) grantOper()
         }
@@ -210,6 +216,7 @@ class FakeIrcd(
                 }
                 "AUTHENTICATE" -> if (first == "PLAIN" || first == "EXTERNAL") {
                     mech = first
+                    saslOpen = true
                     send("AUTHENTICATE +")
                 } else if (mech == "EXTERNAL") {
                     // Quién es lo dice el certificado de la conexión, no lo que mande.
@@ -217,6 +224,7 @@ class FakeIrcd(
                     if (account == null) num("904", ":SASL authentication failed") else {
                         num("900", "$mask $account :Has iniciado sesión como $account")
                         num("903", ":Autenticación correcta")
+                        saslOpen = false
                     }
                 } else if (!plainOk) {
                     num("904", ":SASL authentication failed")
@@ -224,6 +232,7 @@ class FakeIrcd(
                     saslPayload = first
                     num("900", "$mask cuenta :Has iniciado sesión como cuenta")
                     num("903", ":Autenticación correcta")
+                    saslOpen = false
                 }
                 "OPER" -> {
                     val words = rest.split(' ').filter { it.isNotEmpty() }
