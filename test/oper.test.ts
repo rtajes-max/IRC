@@ -414,6 +414,50 @@ describe('AppCore: certificados guardados y operador de red', () => {
     expect(a.said(sid, /Ya eres operador de esta red\.$/)).toBe(true);
   });
 
+  it('si el servidor hace esperar para volver a pedirlo (Ergo), no lo toma por un rechazo de los datos', async () => {
+    const a = app();
+    const cert = a.core.createCert('Sim');
+    let wait = false;
+    const srv = await sim({
+      tls: serverId,
+      oper: (c) => {
+        if (!wait) return 'ok';
+        c.w(`:irc.sim 491 ${c.nick} :You must wait 6.995s before issuing OPER again`);
+        return 'silencio';
+      },
+    });
+    const sid = a.core.connect(netFor(srv, { cert: cert.fp, operName: 'rogelio' }));
+    await waitFor(() => a.umodes(sid).includes('o'), 'estado de operador al entrar');
+
+    // Lo deja y lo vuelve a pedir enseguida: el servidor dice que espere.
+    a.core.input(sid, STATUS, '/raw MODE rogelio -o');
+    await waitFor(() => !a.umodes(sid).includes('o'), 'dejar el estado de operador');
+    wait = true;
+    a.core.input(sid, STATUS, '/oper');
+    await waitFor(() => a.said(sid, /no te ha dado el estado de operador/), 'la espera');
+    expect(a.lines.find((l) => /no te ha dado/.test(l.line.text))!.line.text)
+      .toBe('El servidor no te ha dado el estado de operador (You must wait 6.995s before issuing OPER again). Con estos mismos datos te lo ha dado hace un momento: espera un poco y vuelve a pedirlo.');
+    expect(a.session(sid).operRejected).toBeUndefined();
+
+    // Pasado el rato, lo mismo vale; y al reconectar se vuelve a pedir solo.
+    wait = false;
+    a.core.input(sid, STATUS, '/oper');
+    await waitFor(() => a.umodes(sid).includes('o'), 'operador otra vez');
+    (a.core as any).reconnect(a.session(sid));
+    await waitFor(() => srv.conns.length === 2 && opers(srv, 1).length === 1, 'el OPER de la reconexión');
+    await waitFor(() => a.umodes(sid).includes('o'), 'operador tras reconectar');
+    expect(opers(srv, 0)).toEqual(['OPER rogelio', 'OPER rogelio', 'OPER rogelio']);
+
+    // En la conexión nueva, un «no» sin haberlo dado antes en ella sí cuenta como rechazo de los datos.
+    a.core.input(sid, STATUS, '/raw MODE rogelio -o');
+    await waitFor(() => !a.umodes(sid).includes('o'), 'dejarlo de nuevo');
+    (a.core as any).reconnect(a.session(sid));
+    wait = true;
+    await waitFor(() => srv.conns.length === 3 && opers(srv, 2).length === 1, 'el OPER de la tercera conexión');
+    await waitFor(() => a.session(sid).operRejected !== undefined, 'apuntado como rechazo');
+    expect(a.lines.filter((l) => /no te ha dado/.test(l.line.text)).pop()!.line.text).toContain('Comprueba con quien administra la red');
+  });
+
   it('un nombre de operador desconocido (491) también se explica; sin certificado, habla de la contraseña', async () => {
     const a = app();
     const srv = await sim({ tls: serverId, oper: () => '491' });

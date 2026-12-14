@@ -90,6 +90,8 @@ interface Session {
   operAsked?: { at: number; auto: boolean; key: string };
   /** Los datos de operador guardados que el servidor ya ha rechazado: con ellos no se vuelve a pedir al conectar. */
   operRejected?: string;
+  /** Los datos de operador guardados que el servidor ya ha aceptado en esa conexión: si luego dice que no, no es por ellos. */
+  operGranted?: { client: IrcClient; key: string };
 }
 
 /** Un certificado de cliente guardado, con su clave. */
@@ -868,6 +870,7 @@ export class AppCore extends EventEmitter implements MslHost {
   private operReply(s: Session, msg: IrcMessage): NumericView | null {
     const asked = s.operAsked && Date.now() - s.operAsked.at < OPER_REPLY_WINDOW ? s.operAsked : undefined;
     if (msg.command === '381') {
+      if (asked?.key) s.operGranted = { client: s.client, key: asked.key };
       s.operAsked = undefined;
       s.operRejected = undefined;
       return { where: asked && !asked.auto ? 'active' : 'status', text: 'Ya eres operador de esta red.', kind: 'info' };
@@ -876,11 +879,16 @@ export class AppCore extends EventEmitter implements MslHost {
     // el servidor para su propia contraseña de entrada, así que solo cuenta si se acaba de pedir.
     if (msg.command !== '491' && !(msg.command === '464' && asked)) return null;
     s.operAsked = undefined;
-    if (asked?.key) s.operRejected = asked.key;
+    // Con estos mismos datos ya lo ha dado en esta conexión: no están mal. Hay servidores que hacen esperar
+    // entre un OPER y el siguiente (Ergo contesta «You must wait…»), y eso no es un rechazo que recordar.
+    const worked = !!asked?.key && s.operGranted?.client === s.client && s.operGranted.key === asked.key;
+    if (asked?.key && !worked) s.operRejected = asked.key;
     const said = (msg.params[msg.params.length - 1] ?? '').replace(/[.\s]+$/, '');
-    const check = s.cfg.tls && s.cfg.cert
-      ? 'Comprueba con quien administra la red tu nombre de operador y que la huella de tu certificado es la que tiene dada de alta.'
-      : 'Comprueba el nombre y la contraseña de operador.';
+    const check = worked
+      ? 'Con estos mismos datos te lo ha dado hace un momento: espera un poco y vuelve a pedirlo.'
+      : s.cfg.tls && s.cfg.cert
+        ? 'Comprueba con quien administra la red tu nombre de operador y que la huella de tu certificado es la que tiene dada de alta.'
+        : 'Comprueba el nombre y la contraseña de operador.';
     const again = asked?.auto ? ' No se volverá a pedir al conectar hasta que cambies esos datos o escribas /oper.' : '';
     return { where: 'active', kind: 'error', text: `El servidor no te ha dado el estado de operador${said ? ` (${said})` : ''}. ${check}${again}` };
   }
