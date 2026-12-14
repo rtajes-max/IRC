@@ -1,7 +1,24 @@
 # Onda IRC
 
-Cliente IRC de escritorio (Windows, macOS y Linux) con las funciones clásicas de mIRC
-y soporte para el IRC moderno. Hecho con Electron y TypeScript. «Onda IRC» es un nombre provisional.
+[![CI](https://github.com/rtajes-max/IRC/actions/workflows/ci.yml/badge.svg)](https://github.com/rtajes-max/IRC/actions/workflows/ci.yml)
+[![Android](https://github.com/rtajes-max/IRC/actions/workflows/android.yml/badge.svg)](https://github.com/rtajes-max/IRC/actions/workflows/android.yml)
+[![Versión](https://img.shields.io/github/v/release/rtajes-max/IRC?label=versi%C3%B3n)](https://github.com/rtajes-max/IRC/releases/latest)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue)](LICENSE)
+
+Cliente IRC moderno en castellano, con las funciones clásicas de mIRC (incluidos sus scripts `.mrc`) y el IRC de hoy:
+TLS, SASL, historial, certificados de cliente y operadores de red. Viene preparado para **RogerNet** (`irc.rogertp.es`)
+y trae un catálogo de 206 redes públicas. «Onda IRC» es un nombre provisional.
+
+| Plataforma | Qué es | Dónde está | Descarga |
+|---|---|---|---|
+| **Windows, macOS y Linux** | App de escritorio (Electron + TypeScript) | [`src/`](src) | [Última versión](https://github.com/rtajes-max/IRC/releases/latest) |
+| **Android 8 o posterior** | App nativa (Kotlin + Jetpack Compose), beta | [`android/`](android) | APK beta en [Actions → Android](https://github.com/rtajes-max/IRC/actions/workflows/android.yml) ([cómo instalarla](android/LEEME.md)) |
+
+Las dos apps no comparten código: comparten nombre, red de casa y catálogo de redes.
+
+**Índice:** [Qué incluye](#qué-incluye) · [Descargas](#descargas) · [Uso](#uso) · [Atajos](#atajos-de-teclado) ·
+[Certificados y operadores](#certificados-y-operadores-de-red) · [RogerNet](#rogernet-ircrogertpes) ·
+[Scripts de mIRC](#compatibilidad-con-el-scripting-de-mirc) · [Estructura](#estructura)
 
 ## Qué incluye
 
@@ -46,6 +63,7 @@ Las versiones publicadas están en <https://github.com/rtajes-max/IRC/releases>.
 | Windows (portátil, sin instalar) | `Onda-IRC-<versión>-win.zip` |
 | macOS | `Onda-IRC-<versión>-mac.dmg` |
 | Linux | `Onda-IRC-<versión>-linux.AppImage` |
+| Android (beta) | De momento, el APK `onda-android-beta` de la última ejecución en verde de [Actions → Android](https://github.com/rtajes-max/IRC/actions/workflows/android.yml) |
 
 No están firmadas, así que Windows y macOS mostrarán un aviso al abrirlas (ver «Code signing policy»).
 Para publicar una versión nueva: Actions → «Instaladores» → «Run workflow» con la casilla «Publicar» marcada.
