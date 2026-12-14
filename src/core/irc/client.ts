@@ -166,6 +166,8 @@ export class IrcClient extends EventEmitter {
   private saslMech: SaslMech | '' = '';
   private saslPending: SaslMech[] = [];
   private saslFailed: SaslMech[] = [];
+  /** El servidor ya ha dicho que no a un intento de iniciar sesión, y puede repetirlo al terminar de entrar. */
+  private saslRefused = false;
   private batches = new Map<string, Batch>();
   private prefixModes = 'ov';
   private prefixChars = '@+';
@@ -265,6 +267,7 @@ export class IrcClient extends EventEmitter {
       this.caps.clear();
       this.saslMech = '';
       this.saslPending = [];
+      this.saslRefused = false;
       this.channels.clear();
       this.queue = [];
       if (this.drainTimer) clearInterval(this.drainTimer);
@@ -502,10 +505,17 @@ export class IrcClient extends EventEmitter {
         this.emit('sasl', true, p[p.length - 1], this.saslMech, this.saslFailed);
         this.saslMech = '';
         this.saslPending = [];
+        this.saslRefused = false;
         if (!this.registered) this.sendNow('CAP END');
         return;
       case '902': case '904': case '905': case '906': case '908':
         if (msg.command !== '908') {
+          // UnrealIRCd, tras decir que no (904), da el intento por cancelado (906) al terminar de entrar: es el mismo
+          // fallo, que ya está contado, y no otro.
+          if (msg.command === '906' && !this.saslMech && this.saslRefused) {
+            this.saslRefused = false;
+            return;
+          }
           if (this.saslMech) this.saslFailed.push(this.saslMech);
           // Si queda otra forma de entrar (la contraseña, tras fallar el certificado), se prueba antes de rendirse.
           if (this.saslPending.length && !this.registered) {
@@ -513,6 +523,7 @@ export class IrcClient extends EventEmitter {
             return;
           }
           this.emit('sasl', false, p[p.length - 1], this.saslMech, this.saslFailed);
+          this.saslRefused = !!this.saslMech && msg.command !== '906';
           this.saslMech = '';
           if (!this.registered) this.sendNow('CAP END');
         }

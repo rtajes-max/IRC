@@ -62,6 +62,9 @@ async function simServer(o: SimOptions = {}): Promise<Sim> {
     conns.push(c);
     let buf = '';
     let mech = '';
+    // Como UnrealIRCd: un inicio de sesión empezado y no conseguido se da por cancelado (906) al terminar de entrar,
+    // aunque ya se haya dicho que no con un 904.
+    let saslOpen = false;
     sock.on('data', (d: string) => {
       buf += d;
       let i: number;
@@ -75,6 +78,7 @@ async function simServer(o: SimOptions = {}): Promise<Sim> {
         else if (line.startsWith('CAP REQ')) c.w(`:irc.sim CAP * ACK ${line.slice(8)}`);
         else if (line === 'AUTHENTICATE EXTERNAL' || line === 'AUTHENTICATE PLAIN') {
           mech = rest[0]!;
+          saslOpen = true;
           c.w('AUTHENTICATE +');
         } else if (cmd === 'AUTHENTICATE') {
           const plain = Buffer.from(rest[0] === '+' ? '' : rest[0] ?? '', 'base64').toString().split('\0');
@@ -82,12 +86,14 @@ async function simServer(o: SimOptions = {}): Promise<Sim> {
           if (ok) {
             c.w(`:irc.sim 900 ${c.nick} ${c.nick}!u@h cuenta :You are now logged in as cuenta`);
             c.w(`:irc.sim 903 ${c.nick} :SASL authentication successful`);
+            saslOpen = false;
           } else c.w(`:irc.sim 904 ${c.nick} :SASL authentication failed`);
         } else if (line === 'CAP END') {
           c.w(`:irc.sim 001 ${c.nick} :Welcome to the Sim IRC Network ${c.nick}!u@h`);
           c.w(`:irc.sim 004 ${c.nick} irc.sim UnrealIRCd-6.1.10 diknopqrstwxzBDGHIRSTWZ beIacdfhiklmnopqrstvzCDGHKLMNOPQRSTVZ`);
           c.w(`:irc.sim 005 ${c.nick} NETWORK=Sim PREFIX=(qaohv)~&@%+ CHANTYPES=# :are supported by this server`);
           c.w(`:irc.sim 422 ${c.nick} :MOTD File is missing`);
+          if (saslOpen) c.w(`:irc.sim 906 ${c.nick} :SASL authentication aborted`);
           c.w(`:${c.nick} MODE ${c.nick} :+iwxz`);
           o.welcome?.(c);
         } else if (cmd === 'OPER') {
@@ -192,8 +198,28 @@ describe('certificado de cliente e inicio de sesión con él', () => {
     const c = client(srv.port, { clientCert: generateIdentity(), sasl: { external: true } });
     const seen = saslOf(c);
     c.connect();
-    await waitFor(() => c.registered, 'entrar');
+    // El servidor lo repite al terminar de entrar (906): se cuenta una vez, con lo primero que dijo.
+    await waitFor(() => c.userModes.includes('z'), 'terminar de entrar');
     expect(seen).toEqual([{ ok: false, text: 'SASL authentication failed', mech: 'EXTERNAL', failed: ['EXTERNAL'] }]);
+  });
+
+  it('una contraseña que el servidor no acepta se avisa una sola vez, aunque el servidor lo repita al entrar', async () => {
+    const srv = await sim({ tls: serverId, sasl: 'PLAIN,EXTERNAL', accounts: ['ana:s3creta'] });
+    const c = client(srv.port, { sasl: { account: 'ana', password: 'otra' } });
+    const seen = saslOf(c);
+    c.connect();
+    await waitFor(() => c.userModes.includes('z'), 'terminar de entrar');
+    expect(srv.conns[0]!.lines.filter((l) => l === 'CAP END')).toHaveLength(1);
+    expect(seen).toEqual([{ ok: false, text: 'SASL authentication failed', mech: 'PLAIN', failed: ['PLAIN'] }]);
+  });
+
+  it('un 906 que no repite ningún «no» anterior se sigue contando', async () => {
+    const srv = await sim({ tls: serverId, sasl: 'PLAIN,EXTERNAL', welcome: (k) => k.w(`:irc.sim 906 ${k.nick} :SASL authentication aborted`) });
+    const c = client(srv.port);
+    const seen = saslOf(c);
+    c.connect();
+    await waitFor(() => seen.length > 0, 'el aviso');
+    expect(seen).toEqual([{ ok: false, text: 'SASL authentication aborted', mech: '', failed: [] }]);
   });
 
   it('no intenta lo que el servidor dice no admitir, ni presenta el certificado sin cifrado', async () => {
@@ -583,6 +609,16 @@ describe('AppCore: certificados guardados y operador de red', () => {
     const s3 = a.core.connect(netFor(unknown, { cert: cert.fp, saslExternal: true }));
     await waitFor(() => a.said(s3, /no ha reconocido tu certificado para iniciar sesión/), 'certificado desconocido');
     expect(a.lines.find((l) => l.sid === s3 && /no ha reconocido/.test(l.line.text))!.line.kind).toBe('error');
+    // UnrealIRCd lo repite al terminar de entrar («906 … cancelada»): en la ventana se cuenta una sola vez.
+    await waitFor(() => a.umodes(s3).includes('z'), 'terminar de entrar');
+    expect(a.lines.filter((l) => l.sid === s3 && l.line.kind === 'error' && !/MOTD/.test(l.line.text)).map((l) => l.line.text))
+      .toEqual([`El servidor no ha reconocido tu certificado para iniciar sesión: SASL authentication failed. Para darlo de alta, inicia sesión con tu contraseña y escribe: /msg NickServ CERT ADD ${cert.fp}`]);
+    // Lo mismo con una contraseña que el servidor no acepta.
+    const wrong = await sim({ tls: serverId, sasl: 'PLAIN,EXTERNAL', accounts: ['rogelio:clave'] });
+    const s7 = a.core.connect(netFor(wrong, { saslAccount: 'rogelio', saslPassword: 'otra' }));
+    await waitFor(() => a.umodes(s7).includes('z'), 'entrar con la contraseña equivocada');
+    expect(a.lines.filter((l) => l.sid === s7 && l.line.kind === 'error' && !/MOTD/.test(l.line.text)).map((l) => l.line.text))
+      .toEqual(['Falló la autenticación SASL: SASL authentication failed']);
 
     const none = await sim({ tls: serverId, sasl: 'PLAIN' });
     const s4 = a.core.connect(netFor(none, { cert: cert.fp, saslExternal: true }));
