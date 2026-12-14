@@ -34,7 +34,10 @@ import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RemoveModerator
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -445,10 +448,11 @@ fun NewChatSheet(channel: Boolean, networks: List<NetworkStatus>, onGo: (network
 }
 
 @Composable
-private fun SheetRow(icon: ImageVector, text: String, onClick: () -> Unit, danger: Boolean = false) {
+private fun SheetRow(icon: ImageVector, text: String, onClick: () -> Unit, danger: Boolean = false, subtitle: String? = null) {
     val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     SettingRow(
         title = text,
+        subtitle = subtitle,
         onClick = onClick,
         leading = { Icon(icon, null, tint = if (danger) color else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp)) },
         modifier = Modifier.padding(horizontal = 8.dp),
@@ -507,6 +511,10 @@ fun NetworkSheet(id: String, state: HomeState, actions: HomeActions, onDismiss: 
             onSwitch = if (running.isEmpty()) null else ({ onDismiss(); actions.switchNetwork(id) }),
             alsoLabel = if (running.size == 1) stringResource(R.string.conectar_tambien, running[0].name) else stringResource(R.string.conectar_tambien_varias),
             onDisconnect = { actions.disconnect(id) },
+            // Lo de operador y el certificado solo sale en las redes que lo tienen puesto, y con conexión.
+            onOper = if (status.state == ConnState.CONNECTED && status.canOper && !status.oper) ({ onDismiss(); actions.requestOper(id) }) else null,
+            onDropOper = if (status.state == ConnState.CONNECTED && status.oper) ({ onDismiss(); actions.dropOper(id) }) else null,
+            onEnrollCert = if (status.state == ConnState.CONNECTED && status.certUnknown) ({ onDismiss(); actions.enrollCert(id) }) else null,
             onConsole = { onDismiss(); actions.openConsole(id) },
             onEdit = { onDismiss(); actions.editNetwork(id) },
             onRemove = { confirmRemove = true },
@@ -525,6 +533,12 @@ fun NetworkSheet(
     /** Cambiarse a esta red dejando las demás; nulo si no hay ninguna otra en marcha (entonces basta «Conectar»). */
     onSwitch: (() -> Unit)? = null,
     alsoLabel: String = "",
+    /** Pedir el estado de operador de red con los datos guardados; nulo si la red no los tiene o ya se es operador. */
+    onOper: (() -> Unit)? = null,
+    /** Dejar el estado de operador de red; nulo si no se tiene. */
+    onDropOper: (() -> Unit)? = null,
+    /** Dar de alta el certificado en la cuenta; nulo si la red ya lo conoce (o no hay certificado). */
+    onEnrollCert: (() -> Unit)? = null,
     onConsole: () -> Unit,
     onEdit: () -> Unit,
     onRemove: () -> Unit,
@@ -557,6 +571,11 @@ fun NetworkSheet(
                     SheetRow(Icons.Rounded.Refresh, stringResource(R.string.conectar), onConnect)
                 }
             }
+            if (onEnrollCert != null) {
+                SheetRow(Icons.Rounded.VerifiedUser, stringResource(R.string.cert_dar_de_alta), onEnrollCert, subtitle = stringResource(R.string.cert_dar_de_alta_explicacion))
+            }
+            if (onOper != null) SheetRow(Icons.Rounded.Shield, stringResource(R.string.oper_pedir), onOper)
+            if (onDropOper != null) SheetRow(Icons.Rounded.RemoveModerator, stringResource(R.string.oper_dejar), onDropOper)
             SheetRow(Icons.Rounded.Dns, stringResource(R.string.mensajes_del_servidor), onConsole)
             SheetRow(Icons.Rounded.Edit, stringResource(R.string.editar_red), onEdit)
             SheetRow(Icons.Rounded.DeleteOutline, stringResource(R.string.eliminar_red), onRemove, danger = true)
@@ -566,7 +585,10 @@ fun NetworkSheet(
 
 @Composable
 fun networkStateText(n: NetworkStatus): String = when (n.state) {
-    ConnState.CONNECTED -> if (n.nick.isNotEmpty()) stringResource(R.string.conectado_como, n.nick) else stringResource(R.string.conectado)
+    ConnState.CONNECTED -> {
+        val connected = if (n.nick.isNotEmpty()) stringResource(R.string.conectado_como, n.nick) else stringResource(R.string.conectado)
+        if (n.oper) stringResource(R.string.estado_operador, connected) else connected
+    }
     ConnState.CONNECTING -> stringResource(R.string.conectando)
     ConnState.DISCONNECTED -> stringResource(if (n.retryAt > 0) R.string.sin_conexion_reintentando else if (!n.wanted) R.string.desconectada else R.string.sin_conexion)
 }

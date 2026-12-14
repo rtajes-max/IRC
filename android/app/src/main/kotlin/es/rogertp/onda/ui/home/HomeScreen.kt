@@ -119,6 +119,15 @@ interface HomeActions {
     fun editNetwork(id: String) {}
     fun removeNetwork(id: String) {}
 
+    /** Pide el estado de operador de red con los datos guardados en esa red. */
+    fun requestOper(network: String) {}
+
+    /** Renuncia al estado de operador de red en esta conexión. */
+    fun dropOper(network: String) {}
+
+    /** Da de alta el certificado de la red en la cuenta con la que se ha entrado, para entrar con él las próximas veces. */
+    fun enrollCert(network: String) {}
+
     /** Abre «Tu perfil»: la identidad (apodo, ident, nombre real…) y las redes. */
     fun openProfile() {}
 

@@ -1,6 +1,7 @@
 package es.rogertp.onda.core.irc
 
 import es.rogertp.onda.core.model.NetworkConfig
+import es.rogertp.onda.core.net.ClientIdentity
 import es.rogertp.onda.core.net.Transport
 import es.rogertp.onda.core.net.TransportFactory
 import kotlinx.coroutines.CoroutineDispatcher
@@ -45,7 +46,12 @@ class IrcClient(
     private val mono: () -> Long = { System.nanoTime() / 1_000_000 },
     /** Apodo de repuesto: lo primero que se prueba si [wantedNick] está ocupado. */
     altNick: String = "",
+    /** Certificado de cliente que se presenta al servidor. Solo se usa si la conexión es cifrada. */
+    identity: ClientIdentity? = null,
 ) {
+    /** Formas de iniciar sesión en la cuenta mientras se conecta. */
+    enum class SaslMech { EXTERNAL, PLAIN }
+
     interface Listener {
         /** El servidor nos ha aceptado: ya hay apodo definitivo. */
         fun onRegistered(client: IrcClient) {}
@@ -83,6 +89,22 @@ class IrcClient(
     var saslFailed = false
         private set
 
+    /** Con qué se ha iniciado sesión al conectar; null si no se ha hecho. */
+    var saslDone: SaslMech? = null
+        private set
+
+    /** Lo que se ha probado sin éxito para iniciar sesión, por orden. */
+    val saslRejected: List<SaslMech> get() = rejected
+
+    /** La red pide iniciar sesión con el certificado y hay uno que presentar. */
+    val wantsExternal: Boolean get() = network.saslExternal && identity != null
+
+    /**
+     * Se quería iniciar sesión con el certificado y no se ha llegado a probar: el servidor no lo ofrece (o no
+     * tiene cuentas). Solo tiene sentido mirarlo una vez dentro.
+     */
+    val externalUnsupported: Boolean get() = wantsExternal && !externalPlanned
+
     /** El apodo pedido estaba ocupado al conectar y se ha entrado con otro. */
     var collided = false
         private set
@@ -111,6 +133,14 @@ class IrcClient(
     private var capRequested = false
     private var capEnded = false
     private var saslInProgress = false
+    private val identity: ClientIdentity? = identity?.takeIf { network.tls }
+    private val saslQueue = ArrayDeque<SaslMech>()
+    private val rejected = ArrayList<SaslMech>()
+    private var saslTrying: SaslMech? = null
+    private var externalPlanned = false
+
+    /** La forma de iniciar sesión que se está probando ahora mismo. */
+    val saslCurrent: SaslMech? get() = saslTrying
     private var nickTries = 0
     private var serverError = ""
     private var quitting = false
@@ -131,7 +161,7 @@ class IrcClient(
         lastRx = startedAt
         job = scope.launch {
             val t = try {
-                withContext(io) { transports.open(network.host, network.port, network.tls, network.allowInvalidCert, CONNECT_TIMEOUT) }
+                withContext(io) { transports.open(network.host, network.port, network.tls, network.allowInvalidCert, CONNECT_TIMEOUT, identity) }
             } catch (e: Exception) {
                 finish(describe(e, network), true)
                 return@launch
@@ -361,8 +391,21 @@ class IrcClient(
                 return
             }
             "900" -> account = msg.param(2)
-            "903", "907" -> endSasl()
+            "903" -> {
+                if (saslInProgress) saslDone = saslTrying
+                endSasl()
+            }
+            "907" -> endSasl()
             "902", "904", "905", "906" -> {
+                if (saslInProgress) {
+                    saslTrying?.let { rejected += it }
+                    // Si queda otra forma de entrar (la contraseña, tras no valer el certificado), se prueba antes
+                    // de rendirse; y de este rechazo no se dice nada, que no es el resultado.
+                    if (!registered && saslQueue.isNotEmpty()) {
+                        nextSasl()
+                        return
+                    }
+                }
                 saslFailed = true
                 endSasl()
             }
@@ -450,10 +493,14 @@ class IrcClient(
                     if (c.startsWith("-")) caps.remove(c.substring(1)) else if (c.isNotEmpty()) caps.add(c.substringBefore('='))
                 }
                 if (!registered && !capEnded && !saslInProgress) {
-                    if ("sasl" in caps && hasSaslLogin) startSasl() else endCaps()
+                    if ("sasl" in caps && saslQueue.isNotEmpty()) startSasl() else endCaps()
                 }
             }
-            "NAK" -> if (!registered && !saslInProgress) endCaps()
+            "NAK" -> if (!registered && !saslInProgress) {
+                saslQueue.clear()
+                externalPlanned = false
+                endCaps()
+            }
         }
     }
 
@@ -464,9 +511,21 @@ class IrcClient(
     private fun requestCaps() {
         capRequested = true
         val wanted = WANTED_CAPS.filter { it in available }.toMutableList()
-        val mechanisms = available["sasl"]
-        if (hasSaslLogin && mechanisms != null && (mechanisms.isEmpty() || mechanisms.split(',').any { it.equals("PLAIN", ignoreCase = true) })) wanted += "sasl"
+        saslQueue.clear()
+        saslQueue.addAll(saslPlan())
+        externalPlanned = SaslMech.EXTERNAL in saslQueue
+        if (saslQueue.isNotEmpty()) wanted += "sasl"
         if (wanted.isEmpty()) endCaps() else sendNow("CAP REQ :" + wanted.joinToString(" "))
+    }
+
+    /** Las formas de iniciar sesión que se van a probar, por orden: lo configurado que el servidor diga admitir. */
+    private fun saslPlan(): List<SaslMech> {
+        // El servidor dice cuáles admite («sasl=PLAIN,EXTERNAL»); si no lo dice, se prueba sin más.
+        val offered = (available["sasl"] ?: return emptyList()).split(',').map { it.trim().uppercase() }.filter { it.isNotEmpty() }
+        val plan = ArrayList<SaslMech>()
+        if (wantsExternal && (offered.isEmpty() || "EXTERNAL" in offered)) plan += SaslMech.EXTERNAL
+        if (hasSaslLogin && (offered.isEmpty() || "PLAIN" in offered)) plan += SaslMech.PLAIN
+        return plan
     }
 
     private fun endCaps() {
@@ -477,18 +536,30 @@ class IrcClient(
 
     private fun startSasl() {
         saslInProgress = true
-        sendNow("AUTHENTICATE PLAIN")
+        nextSasl()
         scope.launch {
             delay(SASL_TIMEOUT)
             if (saslInProgress && !closed) {
+                saslTrying?.let { rejected += it }
                 saslFailed = true
                 endSasl()
             }
         }
     }
 
+    private fun nextSasl() {
+        val mech = saslQueue.removeFirst()
+        saslTrying = mech
+        sendNow("AUTHENTICATE " + mech.name)
+    }
+
     private fun sendSaslPayload() {
         if (!saslInProgress) return
+        if (saslTrying == SaslMech.EXTERNAL) {
+            // Con el certificado no hay nada que decir: quién eres ya lo sabe el servidor por la conexión.
+            sendNow("AUTHENTICATE +")
+            return
+        }
         val raw = "${network.saslAccount}\u0000${network.saslAccount}\u0000${network.saslPassword}".toByteArray(Charsets.UTF_8)
         val encoded = Base64.getEncoder().encodeToString(raw)
         var i = 0
@@ -503,6 +574,8 @@ class IrcClient(
     private fun endSasl() {
         if (!saslInProgress) return
         saslInProgress = false
+        saslTrying = null
+        saslQueue.clear()
         endCaps()
     }
 

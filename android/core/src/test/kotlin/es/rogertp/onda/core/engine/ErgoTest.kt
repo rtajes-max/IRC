@@ -24,10 +24,17 @@ import java.util.concurrent.CopyOnWriteArrayList
  * El motor contra un servidor Ergo de verdad (el programa que usa RogerNet). No se ejecuta en la comprobación
  * automática: solo si la variable ONDA_ERGO apunta a uno, p. ej. ONDA_ERGO=127.0.0.1:6667 (y, para probar el
  * cifrado, ONDA_ERGO_TLS=127.0.0.1:6697 con certificado propio).
+ *
+ * Los operadores por certificado necesitan además que el servidor los tenga dados de alta (sección «opers» de su
+ * configuración, con la huella «certfp» de cada uno) y que la prueba tenga sus certificados, en PEM con la clave:
+ *  - ONDA_ERGO_OPER=nombre:contraseña:/ruta/certificado.pem — un operador con «certfp» (y contraseña, o vacía).
+ *  - ONDA_ERGO_OPER_AUTO=/ruta/certificado.pem — uno con «certfp» y «auto: true» (lo es nada más entrar).
  */
 class ErgoTest {
     private val plain = System.getenv("ONDA_ERGO")
     private val secure = System.getenv("ONDA_ERGO_TLS")
+    private val oper = System.getenv("ONDA_ERGO_OPER")
+    private val operAuto = System.getenv("ONDA_ERGO_OPER_AUTO")
     private val engines = ArrayList<ChatEngine>()
     private val errors = CopyOnWriteArrayList<Throwable>()
     private val tag = (System.currentTimeMillis() % 100000).toString()
@@ -262,5 +269,129 @@ class ErgoTest {
         withTimeout(3000) { while (events.none { it is EngineEvent.Message }) delay(10) }
         assertTrue(events.filterIsInstance<EngineEvent.Message>().first().text.contains("No se ha podido iniciar sesión"))
         collector.cancel()
+    }
+
+    @Test
+    fun `cuenta que entra con un certificado creado en la app`() = runBlocking {
+        assumeTrue(secure != null)
+        val nick = "llave$tag"
+        val pass = "clave-$tag-segura"
+        // Una cuenta nueva, con su contraseña.
+        val first = user(nick, net(tls = true, invalid = true))
+        first.openQuery("ergo", "NickServ")
+        first.send(id("NickServ"), "REGISTER $pass")
+        first.buffer(id("NickServ")).await(10_000) { st -> st != null && st.lines.any { !it.self && it.text.contains("logged in", ignoreCase = true) } }
+        first.disconnect("ergo")
+        first.networks.await { it.single().state == ConnState.DISCONNECTED }
+
+        // En otro aparato se crea un certificado y se pone en la red: el servidor aún no lo conoce, así que se
+        // entra con la contraseña y la app ofrece darlo de alta en la cuenta.
+        val e = engine()
+        e.start()
+        e.loaded.await { it }
+        val cert = e.certs.create("Ergo")
+        e.completeOnboarding(nick, net(tls = true, invalid = true, account = nick, password = pass).copy(cert = cert.fp, saslExternal = true))
+        e.networks.await(15_000) { n -> n.firstOrNull()?.let { it.state == ConnState.CONNECTED && it.certUnknown } == true }
+        e.openQuery("ergo", "NickServ")
+        e.enrollCert("ergo")
+        val said = e.buffer(id("NickServ")).await(10_000) { st -> st != null && st.lines.any { !it.self } }!!.lines.filter { !it.self }.map { it.text }
+        println("ErgoTest: NickServ contesta al alta del certificado = $said")
+        assertFalse(e.networks.await { !it.single().certUnknown }.single().certUnknown)
+
+        // Ya sin contraseña guardada: al reconectar, la cuenta se abre con el certificado. Que el servidor lo
+        // reconozca prueba también que la huella que enseña la app es la misma que calcula él.
+        e.saveNetwork(e.config.value.networks.single().copy(saslPassword = ""))
+        e.networks.await { it.single().state != ConnState.CONNECTED }
+        e.networks.await(15_000) { it.single().state == ConnState.CONNECTED }
+        val console = texts(e.buffer(BufferId.status("ergo")).await { st -> texts(st).any { it.contains("con tu certificado") } })
+        assertTrue(console.toString(), console.any { it == "Has iniciado sesión como $nick con tu certificado." })
+        assertFalse(e.networks.value.single().certUnknown)
+        e.requestWhois("ergo", nick)
+        val whois = e.whois.await { it != null && !it.loading && it.nick == nick }!!
+        assertEquals(whois.toString(), nick, whois.account)
+
+        // Un certificado que la cuenta no conoce no vale: se entra sin cuenta y se dice.
+        val events = CopyOnWriteArrayList<EngineEvent>()
+        val other = engine()
+        val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { other.events.collect { events.add(it) } }
+        other.start()
+        other.loaded.await { it }
+        val unknown = other.certs.create("Otro")
+        other.completeOnboarding("ajeno$tag", net(tls = true, invalid = true).copy(cert = unknown.fp, saslExternal = true))
+        other.networks.await(15_000) { it.firstOrNull()?.state == ConnState.CONNECTED }
+        withTimeout(3000) { while (events.none { it is EngineEvent.Message }) delay(10) }
+        assertEquals("El servidor no ha reconocido tu certificado para iniciar sesión.", events.filterIsInstance<EngineEvent.Message>().first().text)
+        collector.cancel()
+    }
+
+    @Test
+    fun `operador de red reconocido por su certificado`() = runBlocking {
+        assumeTrue(secure != null && oper != null)
+        val (name, password, file) = oper!!.split(':', limit = 3)
+        val events = CopyOnWriteArrayList<EngineEvent>()
+        val e = engine()
+        val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { e.events.collect { events.add(it) } }
+        e.start()
+        e.loaded.await { it }
+        val cert = e.certs.import(listOf(java.io.File(file).readText()), "Operador")
+        val base = net(tls = true, invalid = true).copy(cert = cert.fp, operName = name, operPassword = password)
+
+        // Con el certificado y sus datos de operador guardados en la red, lo es al poco de conectar, sin escribir nada.
+        e.completeOnboarding("jefa$tag", base)
+        val status = e.networks.await(15_000) { n -> n.firstOrNull()?.let { it.state == ConnState.CONNECTED && it.oper } == true }.single()
+        assertTrue(status.canOper)
+        val console = texts(e.buffer(BufferId.status("ergo")).await { st -> texts(st).contains(ChatEngine.OPER_GRANTED) })
+        println("ErgoTest: al hacerse operador, el servidor dice = ${console.takeLast(6)}")
+
+        // Lo deja y lo vuelve a pedir desde las opciones de la red. Ergo hace esperar unos segundos entre un OPER y
+        // el siguiente: la app lo cuenta tal cual, sin darlo por un rechazo de los datos, y después vale.
+        e.dropOper("ergo")
+        e.networks.await { !it.single().oper }
+        withTimeout(3000) { while (events.none { it == EngineEvent.Message(ChatEngine.OPER_GONE) }) delay(10) }
+        e.requestOper("ergo")
+        withTimeout(6000) { while (!e.networks.value.single().oper && events.none { it == EngineEvent.Message(ChatEngine.OPER_DENIED + ".") }) delay(10) }
+        if (!e.networks.value.single().oper) {
+            val refused = texts(e.buffer(BufferId.status("ergo")).value).last { it.startsWith(ChatEngine.OPER_DENIED) }
+            println("ErgoTest: al pedirlo otra vez enseguida = $refused")
+            assertTrue(refused, refused.endsWith("Con estos mismos datos te lo ha dado hace un momento: espera un poco y vuelve a pedirlo."))
+            delay(10_500)
+            e.requestOper("ergo")
+        }
+        e.networks.await { it.single().oper }
+        withTimeout(3000) { while (events.none { it == EngineEvent.Message(ChatEngine.OPER_GRANTED) }) delay(10) }
+
+        // El mismo nombre de operador sin su certificado: el servidor dice que no, y la app lo cuenta sin desconectar.
+        val intruder = engine()
+        val seen = CopyOnWriteArrayList<EngineEvent>()
+        val watcher = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { intruder.events.collect { seen.add(it) } }
+        intruder.start()
+        intruder.loaded.await { it }
+        val mine = intruder.certs.create("El mío")
+        intruder.completeOnboarding("colado$tag", base.copy(cert = mine.fp))
+        intruder.networks.await(15_000) { it.firstOrNull()?.state == ConnState.CONNECTED }
+        withTimeout(8000) { while (seen.none { it == EngineEvent.Message(ChatEngine.OPER_DENIED + ".") }) delay(10) }
+        assertFalse(intruder.networks.value.single().oper)
+        assertEquals(ConnState.CONNECTED, intruder.networks.value.single().state)
+        collector.cancel()
+        watcher.cancel()
+    }
+
+    @Test
+    fun `operador que lo es nada mas entrar con su certificado`() = runBlocking {
+        assumeTrue(secure != null && operAuto != null)
+        val e = engine()
+        e.start()
+        e.loaded.await { it }
+        val cert = e.certs.import(listOf(java.io.File(operAuto!!).readText()), "Automático")
+        // Ni nombre ni contraseña de operador: al servidor le basta el certificado.
+        e.completeOnboarding("auto$tag", net(tls = true, invalid = true).copy(cert = cert.fp))
+        val status = e.networks.await(15_000) { n -> n.firstOrNull()?.let { it.state == ConnState.CONNECTED && it.oper } == true }.single()
+        assertFalse(status.canOper)
+        assertTrue(texts(e.buffer(BufferId.status("ergo")).await { st -> texts(st).contains(ChatEngine.OPER_GRANTED) }).contains(ChatEngine.OPER_GRANTED))
+
+        // Sin el certificado, el mismo usuario es uno más.
+        val plainUser = user("llano$tag", net(tls = true, invalid = true))
+        delay(1500)
+        assertFalse(plainUser.networks.value.single().oper)
     }
 }

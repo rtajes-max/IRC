@@ -1,6 +1,7 @@
 package es.rogertp.onda.ui.network
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,12 +36,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -56,7 +62,9 @@ private val HOST = Regex("^[A-Za-z0-9]([A-Za-z0-9.:-]*[A-Za-z0-9])?$")
 
 /**
  * Añadir o cambiar una red. Lo imprescindible arriba (servidor y cifrado); la cuenta y lo avanzado, plegado.
- * [initial] nulo = red nueva.
+ * Lo del certificado y el estado de operador va aparte y plegado: solo lo usa quien la red se lo pida.
+ * [initial] nulo = red nueva. [certs] nulo = sin esa parte (al estrenar la app no se ofrece: se pone después,
+ * en los datos de la red).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,6 +75,7 @@ fun NetworkEditorScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onDelete: (() -> Unit)? = null,
+    certs: CertTools? = null,
 ) {
     var name by rememberSaveable { mutableStateOf(initial?.name ?: "") }
     var host by rememberSaveable { mutableStateOf(initial?.host ?: "") }
@@ -80,6 +89,23 @@ fun NetworkEditorScreen(
     var autoconnect by rememberSaveable { mutableStateOf(initial?.autoconnect ?: true) }
     var advanced by rememberSaveable { mutableStateOf(initial?.let { it.password.isNotEmpty() || it.allowInvalidCert || !it.autoconnect } ?: false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var cert by rememberSaveable { mutableStateOf(initial?.cert ?: "") }
+    var saslExternal by rememberSaveable { mutableStateOf(initial?.saslExternal ?: false) }
+    var operName by rememberSaveable { mutableStateOf(initial?.operName ?: "") }
+    var operPassword by rememberSaveable { mutableStateOf(initial?.operPassword ?: "") }
+    var operAuto by rememberSaveable { mutableStateOf(initial?.operAuto ?: true) }
+    var certOpen by rememberSaveable { mutableStateOf(initial?.let { it.cert.isNotEmpty() || it.saslExternal || it.operName.isNotEmpty() } ?: false) }
+    val certShown = remember { MutableTransitionState(certOpen) }
+    val certView = remember { BringIntoViewRequester() }
+    var certReveal by remember { mutableStateOf(false) }
+    certShown.targetState = certOpen
+    // Al desplegarla a mano se sube a la vista: sale al final de la pantalla y, si no, parecería que no ha pasado nada.
+    LaunchedEffect(certShown.isIdle, certShown.currentState) {
+        if (certReveal && certShown.isIdle && certShown.currentState) {
+            certView.bringIntoView()
+            certReveal = false
+        }
+    }
 
     val hostOk = HOST.matches(host.trim())
     val portNumber = port.trim().toIntOrNull()
@@ -102,6 +128,12 @@ fun NetworkEditorScreen(
                 password = serverPassword,
                 allowInvalidCert = invalidCert,
                 autoconnect = autoconnect,
+                cert = cert,
+                saslExternal = saslExternal && cert.isNotEmpty(),
+                operName = operName.trim(),
+                // Sin nombre de operador, su contraseña no sirve de nada: no se guarda.
+                operPassword = if (operName.isBlank()) "" else operPassword,
+                operAuto = operAuto,
             ),
         )
     }
@@ -229,8 +261,63 @@ fun NetworkEditorScreen(
                 }
             }
 
+            if (certs != null) Column(Modifier.bringIntoViewRequester(certView)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            certOpen = !certOpen
+                            certReveal = certOpen
+                        }
+                        .padding(vertical = 12.dp)
+                        .testTag("cert-seccion"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(R.string.cert_seccion), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Icon(if (certOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+                }
+                AnimatedVisibility(visibleState = certShown) {
+                    Column {
+                        Text(stringResource(R.string.cert_explicacion), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(12.dp))
+                        CertPicker(certs, cert, { cert = it }, tls, newName = { name.trim().ifEmpty { host.trim() } })
+                        if (cert.isNotEmpty()) {
+                            SwitchLine(stringResource(R.string.cert_sesion), stringResource(R.string.cert_sesion_explicacion), saslExternal) { saslExternal = it }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = operName,
+                            onValueChange = { v -> operName = v.filterNot { it.isWhitespace() }.take(64) },
+                            label = { Text(stringResource(R.string.oper_nombre)) },
+                            supportingText = { Text(stringResource(R.string.oper_nombre_explicacion)) },
+                            singleLine = true,
+                            keyboardOptions = plain,
+                            modifier = Modifier.fillMaxWidth().testTag("oper-nombre"),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedTextField(
+                            value = operPassword,
+                            onValueChange = { operPassword = it },
+                            label = { Text(stringResource(R.string.oper_clave)) },
+                            supportingText = { Text(stringResource(R.string.oper_clave_explicacion)) },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = plain.copy(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                            modifier = Modifier.fillMaxWidth().testTag("oper-clave"),
+                        )
+                        if (operName.isNotEmpty()) SwitchLine(stringResource(R.string.oper_al_conectar), null, operAuto) { operAuto = it }
+                        Text(
+                            stringResource(R.string.cert_cifrado_nota),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            }
+
             Spacer(Modifier.height(20.dp))
-            Button(onClick = ::save, enabled = canSave, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            Button(onClick = ::save, enabled = canSave, modifier = Modifier.fillMaxWidth().height(52.dp).testTag("guardar-red")) {
                 Text(stringResource(if (initial == null) R.string.anadir_red else R.string.guardar))
             }
             if (onDelete != null) {

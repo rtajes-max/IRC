@@ -1,5 +1,9 @@
 package es.rogertp.onda.core.engine
 
+import es.rogertp.onda.core.cert.CertStore
+import es.rogertp.onda.core.cert.Certs
+import es.rogertp.onda.core.cert.SecretBox
+import es.rogertp.onda.core.cert.Secrets
 import es.rogertp.onda.core.irc.Formatting
 import es.rogertp.onda.core.irc.Irc
 import es.rogertp.onda.core.irc.IrcClient
@@ -21,6 +25,7 @@ import es.rogertp.onda.core.model.NetworkStatus
 import es.rogertp.onda.core.model.Nicks
 import es.rogertp.onda.core.model.Settings
 import es.rogertp.onda.core.model.WhoisInfo
+import es.rogertp.onda.core.net.ClientIdentity
 import es.rogertp.onda.core.net.SocketTransports
 import es.rogertp.onda.core.net.TransportFactory
 import es.rogertp.onda.core.text.ModeGroups
@@ -116,6 +121,10 @@ class ChatEngine(
     private val zone: TimeZone = TimeZone.getDefault(),
     private val retryDelays: LongArray = RETRY_DELAYS,
     private val tick: Long = TICK,
+    /** Con qué cifrar en disco las contraseñas y las claves de los certificados. Sin él se guardan tal cual. */
+    private val secrets: SecretBox? = null,
+    /** Espera tras entrar en una red antes de pedir el estado de operador (por si el servidor lo da él solo al ver el certificado). */
+    private val operDelay: Long = OPER_DELAY,
 ) {
     private class User(var nick: String, var prefix: String = "", var away: Boolean = false, var host: String = "")
 
@@ -187,7 +196,29 @@ class ChatEngine(
         /** Preguntas e intentos hechos por cuenta del motor cuya respuesta no hay que enseñar. */
         var regainAsked = 0
         var regainPending = 0
+
+        /** Modos de usuario propios en esta conexión (la «o» es la de operador de red). */
+        var umodes = ""
+        val oper: Boolean get() = 'o' in umodes
+
+        /** El último OPER enviado, para entender la respuesta. */
+        var operAsked: OperAsk? = null
+
+        /** Los datos de operador guardados que el servidor ya ha rechazado: con ellos no se vuelve a pedir al conectar. */
+        var operRejected: String? = null
+
+        /** Los datos de operador guardados que el servidor ya ha aceptado en esta conexión: si luego dice que no, no es por ellos. */
+        var operGranted: String? = null
+
+        /** Cuándo se ha pedido dejar el estado de operador (0: no se ha pedido), para confirmarlo cuando el servidor lo quite. */
+        var operDropAt = 0L
+
+        /** Se ha iniciado sesión con la contraseña porque la red aún no conoce el certificado. */
+        var certUnknown = false
     }
+
+    /** Un OPER enviado: cuándo, si fue automático y con qué datos guardados (vacío si se escribieron a mano; véase [operKey]). */
+    private class OperAsk(val at: Long, val auto: Boolean, val key: String)
 
     /** Un fallo interno que no debe tumbar el motor; la app lo puede registrar. */
     @Volatile
@@ -216,6 +247,12 @@ class ChatEngine(
     val channelLists: StateFlow<Map<String, ChannelListState>> get() = _lists
     val events: SharedFlow<EngineEvent> get() = _events
 
+    /**
+     * Los certificados de cliente guardados: crear, importar, exportar. Sus métodos leen y escriben en disco, así
+     * que se llaman fuera del hilo de la interfaz. Para borrar uno, [removeCert], que además lo quita de las redes.
+     */
+    val certs = CertStore(storage, secrets, clock)
+
     /** El contenido de un chat; vale null si el chat no existe (o se ha cerrado). */
     fun buffer(id: BufferId): StateFlow<BufferState?> = flows.getOrPut(id) { MutableStateFlow(null) }
 
@@ -240,7 +277,7 @@ class ChatEngine(
     fun start() = post {
         if (started) return@post
         started = true
-        val cfg = storage.read(CONFIG)?.let { runCatching { json.decodeFromString<AppConfig>(it) }.getOrNull() } ?: AppConfig()
+        val cfg = storage.read(CONFIG)?.let { runCatching { json.decodeFromString<AppConfig>(it) }.getOrNull() }?.let { unsealed(it) } ?: AppConfig()
         saved = storage.read(STATE)?.let { runCatching { json.decodeFromString<SavedState>(it) }.getOrNull() } ?: SavedState()
         _config.value = cfg
         for (n in cfg.networks) addNet(n)
@@ -248,6 +285,7 @@ class ChatEngine(
         flush()
         _loaded.value = true
         if (cfg.onboarded) for (net in nets.values) if (net.config.autoconnect && !net.off) connectNet(net)
+        onDisk { certs.load() }
         scope.launch {
             while (true) {
                 delay(tick)
@@ -313,6 +351,8 @@ class ChatEngine(
         val cfg = _config.value
         val old = cfg.networks.firstOrNull { it.id == network.id }
         val fixed = if (old != null) network.copy(autojoin = old.autojoin) else network
+        // Quien guarda la red ha visto sus contraseñas tal como están: las que no se pudieron leer ya no se conservan.
+        forgetLost(fixed.id)
         setConfig(cfg.copy(networks = if (old == null) cfg.networks + fixed else cfg.networks.map { if (it.id == fixed.id) fixed else it }))
         val net = nets[fixed.id]
         if (net == null) {
@@ -320,10 +360,13 @@ class ChatEngine(
             if (fixed.autoconnect) turnOn(created)
         } else {
             val reconnect = old == null || old.host != fixed.host || old.port != fixed.port || old.tls != fixed.tls || old.password != fixed.password ||
-                old.saslAccount != fixed.saslAccount || old.saslPassword != fixed.saslPassword || old.allowInvalidCert != fixed.allowInvalidCert || old.nick != fixed.nick
+                old.saslAccount != fixed.saslAccount || old.saslPassword != fixed.saslPassword || old.allowInvalidCert != fixed.allowInvalidCert || old.nick != fixed.nick ||
+                old.cert != fixed.cert || old.saslExternal != fixed.saslExternal
             net.config = fixed
             for (b in net.buffers.values) touch(b)
             if (reconnect && (net.wanted || net.client != null)) restart(net)
+            // Con datos de operador nuevos no hace falta reconectar: se pide el estado con ellos ahora.
+            else if (old != null && (operKey(old) != operKey(fixed) || !old.operAuto)) net.client?.takeIf { it.ready }?.let { autoOper(net, it) }
         }
         netsDirty = true
         chatsDirty = true
@@ -343,6 +386,7 @@ class ChatEngine(
             pendingLines.remove(b.id)
         }
         if (activeId?.network == id) activeId = null
+        forgetLost(id)
         val cfg = _config.value
         setConfig(cfg.copy(networks = cfg.networks.filter { it.id != id }))
         saved = saved.copy(queries = saved.queries - id, lastRead = saved.lastRead.filterKeys { BufferId.parse(it)?.network != id })
@@ -359,6 +403,43 @@ class ChatEngine(
 
     /** Desconecta una red. Se queda así, también al volver a abrir la app, hasta que se pida conectarla. */
     fun disconnect(network: String) = post { nets[network]?.let { turnOff(it, settings.quitMessage) } }
+
+    /** Borra un certificado guardado y lo quita de las redes que lo tenían (las conexiones abiertas siguen como están). */
+    fun removeCert(fp: String) = post {
+        certs.remove(fp)
+        val cfg = _config.value
+        if (cfg.networks.none { it.cert == fp }) return@post
+        setConfig(cfg.copy(networks = cfg.networks.map { if (it.cert == fp) it.copy(cert = "", saslExternal = false) else it }))
+        for (net in nets.values) if (net.config.cert == fp) net.config = net.config.copy(cert = "", saslExternal = false)
+        netsDirty = true
+    }
+
+    /** Pide el estado de operador con los datos guardados en la red (lo mismo que escribir /oper). */
+    fun requestOper(network: String) = post { nets[network]?.let { askOper(here(it), emptyList(), "") } }
+
+    /** Renuncia al estado de operador en esta conexión (hasta volver a pedirlo o reconectar). */
+    fun dropOper(network: String) = post {
+        val net = nets[network] ?: return@post
+        val c = net.client?.takeIf { it.registered } ?: return@post
+        if (!net.oper) return@post
+        net.operDropAt = clock()
+        c.send("MODE ${net.nick} -o")
+    }
+
+    /**
+     * Da de alta el certificado de la red en la cuenta con la que se ha iniciado sesión, para entrar con él las
+     * próximas veces. Es lo que piden Ergo, Anope y Atheme: decírselo a NickServ.
+     */
+    fun enrollCert(network: String) = post {
+        val net = nets[network] ?: return@post
+        val c = net.client?.takeIf { it.registered } ?: return@post
+        val fp = net.config.cert
+        if (fp.isEmpty()) return@post
+        c.send(Irc.format("PRIVMSG", listOf("NickServ", "CERT ADD $fp")))
+        net.certUnknown = false
+        netsDirty = true
+        console(net, "Se ha pedido a NickServ que apunte tu certificado en tu cuenta: mira lo que contesta. Si lo acepta, la próxima vez entrarás con él.")
+    }
 
     /** Desconecta todo lo que esté en marcha (el botón del aviso permanente). Al volver, se ve todo como estaba. */
     fun disconnectAll() = post {
@@ -596,8 +677,54 @@ class ChatEngine(
 
     private fun setConfig(cfg: AppConfig) {
         _config.value = cfg
-        val text = json.encodeToString(AppConfig.serializer(), cfg)
+        val text = json.encodeToString(AppConfig.serializer(), sealed(cfg))
         onDisk { storage.write(CONFIG, text) }
+    }
+
+    // Las contraseñas de las redes van cifradas en disco cuando hay con qué ([secrets]); en memoria, tal cual.
+
+    /** Lo ya cifrado (texto → cifrado): así no se cifra otra vez lo mismo en cada guardado, ni cambia el archivo. */
+    private val sealedCache = HashMap<String, String>()
+
+    /**
+     * Contraseñas guardadas que no se han podido abrir («red campo» → lo que hay en disco). En memoria quedan
+     * vacías, pero al guardar se conserva lo que había: si el fallo es pasajero, no se pierden.
+     */
+    private val lost = HashMap<String, String>()
+
+    private fun forgetLost(network: String) {
+        lost.keys.removeAll { it.startsWith("$network ") }
+    }
+
+    private fun unsealed(cfg: AppConfig): AppConfig {
+        fun open(net: String, field: String, stored: String): String {
+            if (!stored.startsWith(Secrets.PREFIX)) return stored
+            val plain = Secrets.open(secrets, stored)
+            if (plain == null) {
+                lost["$net $field"] = stored
+                return ""
+            }
+            sealedCache[plain] = stored
+            return plain
+        }
+        return cfg.copy(networks = cfg.networks.map {
+            it.copy(password = open(it.id, "password", it.password), saslPassword = open(it.id, "saslPassword", it.saslPassword), operPassword = open(it.id, "operPassword", it.operPassword))
+        })
+    }
+
+    private fun sealed(cfg: AppConfig): AppConfig {
+        if (secrets == null && lost.isEmpty()) return cfg
+
+        fun seal(net: String, field: String, plain: String): String {
+            if (plain.isEmpty()) return lost["$net $field"] ?: ""
+            sealedCache[plain]?.let { return it }
+            val stored = Secrets.seal(secrets, plain)
+            if (stored != plain) sealedCache[plain] = stored
+            return stored
+        }
+        return cfg.copy(networks = cfg.networks.map {
+            it.copy(password = seal(it.id, "password", it.password), saslPassword = seal(it.id, "saslPassword", it.saslPassword), operPassword = seal(it.id, "operPassword", it.operPassword))
+        })
     }
 
     private fun stateChanged() {
@@ -675,6 +802,9 @@ class ChatEngine(
                     wanted = net.wanted,
                     aside = net.aside,
                     pendingNick = net.regain,
+                    oper = net.oper,
+                    canOper = net.config.operName.isNotEmpty(),
+                    certUnknown = net.certUnknown,
                 )
             }
         }
@@ -1032,12 +1162,27 @@ class ChatEngine(
         net.state = ConnState.CONNECTING
         val user = Identity.cleanUser(net.config.username.ifEmpty { settings.username }).ifEmpty { Identity.DEFAULT_USER }
         val real = Identity.cleanText(net.config.realname.ifEmpty { settings.realname }, Identity.REALNAME_MAX).trim()
-        val client = IrcClient(net.config, nick, user, real, transports, scope, io, Link(net), altNick = Nicks.clean(settings.altNick))
+        // El certificado de la red se presenta siempre que la conexión sea cifrada; para qué sirve lo decide el servidor.
+        val identity = if (net.config.tls) clientIdentity(net.config.cert) else null
+        val client = IrcClient(net.config, nick, user, real, transports, scope, io, Link(net), altNick = Nicks.clean(settings.altNick), identity = identity)
         net.client = client
         console(net, "Conectando a ${net.config.host}…")
+        // Si algo de lo guardado no se va a usar, se dice antes: así se entiende lo que el servidor conteste después.
+        if (net.config.cert.isNotEmpty()) {
+            if (!net.config.tls) console(net, "Esta red tiene un certificado, pero solo se presenta en conexiones cifradas: activa el cifrado en los datos de la red.", LineKind.ERROR)
+            else if (identity == null) console(net, "El certificado de esta red no se puede usar (ya no está guardado o su clave no se puede abrir): se conecta sin él.", LineKind.ERROR)
+        }
+        if (lost.keys.any { it.startsWith("${net.id} ") }) {
+            console(net, "Alguna contraseña guardada de esta red no se puede leer en este dispositivo: vuelve a escribirla en los datos de la red.", LineKind.ERROR)
+        }
         client.start()
         netsDirty = true
         for (b in net.buffers.values) touch(b)
+    }
+
+    private fun clientIdentity(fp: String): ClientIdentity? {
+        if (fp.isEmpty()) return null
+        return runCatching { certs.identity(fp)?.let { Certs.client(it) } }.getOrNull()
     }
 
     /** Corta la conexión de una red y la abre de nuevo (han cambiado sus datos o la identidad). */
@@ -1051,6 +1196,11 @@ class ChatEngine(
     private fun offline(net: Net) {
         net.batches.clear()
         net.away = false
+        net.umodes = ""
+        net.operAsked = null
+        net.operGranted = null
+        net.operDropAt = 0
+        net.certUnknown = false
         wantNick(net, "")
         if (net.list != null) {
             net.list = null
@@ -1115,11 +1265,7 @@ class ChatEngine(
                     console(net, "El apodo «$want» está ocupado: de momento eres «${client.nick}». Onda lo recuperará en cuanto quede libre.")
                 }
             }
-            if (client.saslFailed) {
-                val text = "No se ha podido iniciar sesión con la cuenta «${net.config.saslAccount}». Revisa el nombre y la contraseña en los datos de la red."
-                console(net, text, LineKind.ERROR)
-                _events.tryEmit(EngineEvent.Message(text))
-            }
+            loginNotes(net, client)
             netsDirty = true
             chatsDirty = true
             for (b in net.buffers.values) touch(b)
@@ -1144,6 +1290,7 @@ class ChatEngine(
             if (hasHistory(client)) {
                 for (b in net.buffers.values) if (b.kind == BufferKind.QUERY) askHistory(client, b)
             }
+            autoOper(net, client)
         }
 
         override fun onMessage(client: IrcClient, msg: IrcMessage) {
@@ -1178,6 +1325,156 @@ class ChatEngine(
             netsDirty = true
             chatsDirty = true
         }
+    }
+
+    // ───────────────────────── Certificado y operador de red ─────────────────────────
+
+    /** Al entrar: cuenta cómo ha ido el inicio de sesión si no ha sido lo esperado. */
+    private fun loginNotes(net: Net, client: IrcClient) {
+        val external = IrcClient.SaslMech.EXTERNAL
+        val add = "/msg NickServ CERT ADD ${net.config.cert}"
+        val done = client.saslDone
+        var bad = true
+        val text = when {
+            done == external -> return
+            done != null && external in client.saslRejected -> {
+                bad = false
+                net.certUnknown = true
+                "Esta red aún no conoce tu certificado: se ha iniciado sesión con la contraseña. Puedes darlo de alta en tu cuenta desde las opciones de la red, o escribiendo $add"
+            }
+            done != null && client.externalUnsupported -> {
+                bad = false
+                "Este servidor no admite iniciar sesión con certificado: se ha iniciado sesión con la contraseña."
+            }
+            done != null -> return
+            client.saslRejected.lastOrNull() == external ->
+                "El servidor no ha reconocido tu certificado para iniciar sesión. Para darlo de alta, inicia sesión con tu contraseña y escribe: $add"
+            client.saslFailed -> "No se ha podido iniciar sesión con la cuenta «${net.config.saslAccount}». Revisa el nombre y la contraseña en los datos de la red."
+            client.externalUnsupported -> "Este servidor no admite iniciar sesión con certificado."
+            else -> return
+        }
+        console(net, text, if (bad) LineKind.ERROR else LineKind.SERVER)
+        if (bad) _events.tryEmit(EngineEvent.Message(text.substringBefore(" Para darlo de alta")))
+    }
+
+    /** Los datos con los que una red pide el estado de operador (para saber si los ya rechazados han cambiado). */
+    private fun operKey(cfg: NetworkConfig): String = listOf(cfg.operName, cfg.operPassword, if (cfg.tls) cfg.cert else "").joinToString("\n")
+
+    private fun operAsked(net: Net): OperAsk? = net.operAsked?.takeIf { clock() - it.at < OPER_REPLY_WINDOW }
+
+    /**
+     * Pide el estado de operador de red. Si los datos son los guardados en la red, [stored] permite recordar un
+     * rechazo y no volver a pedirlo en cada reconexión: cada intento fallido queda anotado en el servidor.
+     */
+    private fun sendOper(net: Net, client: IrcClient, name: String, password: String, auto: Boolean, stored: Boolean) {
+        net.operAsked = OperAsk(clock(), auto, if (stored) operKey(net.config) else "")
+        client.send(Irc.format("OPER", if (password.isEmpty()) listOf(name) else listOf(name, password)))
+    }
+
+    /**
+     * Al terminar de entrar en una red con datos de operador se pide el estado, salvo que el servidor ya lo haya
+     * dado él solo al ver el certificado (Ergo con «auto», UnrealIRCd con «auto-login») o que ya haya rechazado
+     * estos mismos datos.
+     */
+    private fun autoOper(net: Net, client: IrcClient) {
+        fun wanted(): Boolean = net.config.operName.isNotEmpty() && net.config.operAuto && net.operRejected != operKey(net.config)
+        if (!wanted()) return
+        scope.launch {
+            delay(operDelay)
+            if (net.client !== client || client.closed || !client.registered || net.oper || !wanted() || operAsked(net) != null) return@launch
+            sendOper(net, client, net.config.operName, net.config.operPassword, auto = true, stored = true)
+        }
+    }
+
+    /** /oper a secas usa los datos de operador guardados en la red; con argumentos, exactamente lo escrito. */
+    private fun askOper(b: Buf, words: List<String>, rest: String) {
+        val net = b.net
+        val c = net.client?.takeIf { it.registered }
+        val name = words.firstOrNull() ?: net.config.operName
+        when {
+            c == null -> error(b, "No hay conexión con ${net.config.name}.")
+            name.isEmpty() -> error(b, "Así se usa: /oper nombre [contraseña] (o guarda tu nombre de operador en los datos de esta red y escribe solo /oper)")
+            net.oper -> info(b, "Ya eres operador de esta red.")
+            else -> sendOper(net, c, name, if (words.isEmpty()) net.config.operPassword else rest, auto = false, stored = words.isEmpty())
+        }
+    }
+
+    /** Apunta los modos de usuario propios; si con ellos se gana o se pierde el estado de operador, lo cuenta. */
+    private fun setUmodes(net: Net, modes: String, time: Long) {
+        val was = net.oper
+        net.umodes = modes
+        if (was == net.oper) return
+        netsDirty = true
+        val asked = operAsked(net)
+        when {
+            !net.oper -> {
+                console(net, OPER_GONE, time = time)
+                // Si lo acaba de pedir el usuario, se le confirma donde esté mirando.
+                if (net.operDropAt > 0 && clock() - net.operDropAt < OPER_REPLY_WINDOW) _events.tryEmit(EngineEvent.Message(OPER_GONE))
+                net.operDropAt = 0
+            }
+            // Si se acaba de pedir a mano, la respuesta va donde se está mirando.
+            asked != null && !asked.auto -> {
+                info(here(net), OPER_GRANTED)
+                _events.tryEmit(EngineEvent.Message(OPER_GRANTED))
+            }
+            else -> console(net, OPER_GRANTED, time = time)
+        }
+    }
+
+    /** El servidor cambia los modos de usuario propios («+o» es el estado de operador). */
+    private fun onUserMode(net: Net, change: String, time: Long) {
+        val set = LinkedHashSet<Char>()
+        for (ch in net.umodes) set.add(ch)
+        var adding = true
+        var other = false
+        for (ch in change) {
+            when {
+                ch == '+' -> adding = true
+                ch == '-' -> adding = false
+                ch.isLetter() -> {
+                    if (adding) set.add(ch) else set.remove(ch)
+                    if (ch != 'o') other = true
+                }
+            }
+        }
+        setUmodes(net, set.joinToString(""), time)
+        if (other) console(net, "Cambian tus modos de usuario: $change", time = time)
+    }
+
+    /** La respuesta del servidor a un OPER. Devuelve true si [msg] lo era (y ya se ha contado). */
+    private fun operReply(net: Net, msg: IrcMessage, time: Long): Boolean {
+        val asked = operAsked(net)
+        when (msg.command) {
+            "381" -> {
+                if (!net.oper) setUmodes(net, net.umodes + 'o', time)
+                if (asked != null && asked.key.isNotEmpty()) net.operGranted = asked.key
+                net.operAsked = null
+                net.operRejected = null
+                return true
+            }
+            // 491: no hay operador con ese nombre para ti. 464: contraseña (o certificado) incorrectos; también lo
+            // usa el servidor para su propia contraseña de entrada, así que solo cuenta si se acaba de pedir.
+            "491" -> Unit
+            "464" -> if (asked == null) return false
+            else -> return false
+        }
+        net.operAsked = null
+        // Con estos mismos datos ya lo ha dado en esta conexión: no están mal. Hay servidores que hacen esperar
+        // entre un OPER y el siguiente (Ergo contesta «You must wait…»), y eso no es un rechazo que recordar.
+        val worked = asked != null && asked.key.isNotEmpty() && asked.key == net.operGranted
+        if (asked != null && asked.key.isNotEmpty() && !worked) net.operRejected = asked.key
+        val said = (if (msg.params.size >= 2) msg.last else "").trimEnd('.', ' ')
+        val check = when {
+            worked -> "Con estos mismos datos te lo ha dado hace un momento: espera un poco y vuelve a pedirlo."
+            net.config.tls && net.config.cert.isNotEmpty() ->
+                "Comprueba con quien administra la red tu nombre de operador y que la huella de tu certificado es la que tiene dada de alta."
+            else -> "Comprueba el nombre y la contraseña de operador."
+        }
+        val again = if (asked?.auto == true) " No se volverá a pedir al conectar hasta que cambies esos datos o escribas /oper." else ""
+        add(here(net), LineKind.ERROR, "$OPER_DENIED${if (said.isEmpty()) "" else " ($said)"}. $check$again", time = time, store = false)
+        _events.tryEmit(EngineEvent.Message("$OPER_DENIED."))
+        return true
     }
 
     // ───────────────────────── Recuperar el apodo ─────────────────────────
@@ -1732,7 +2029,10 @@ class ChatEngine(
 
     private fun onMode(net: Net, client: IrcClient, msg: IrcMessage, time: Long) {
         val target = msg.param(0)
-        if (!client.isChannel(target)) return
+        if (!client.isChannel(target)) {
+            if (me(net, target)) onUserMode(net, msg.param(1), time)
+            return
+        }
         val b = chan(net, target) ?: return
         val modes = msg.param(1)
         val args = msg.params.drop(2)
@@ -1755,10 +2055,17 @@ class ChatEngine(
     private fun onNumeric(net: Net, client: IrcClient, msg: IrcMessage, time: Long) {
         val p = msg.params
         if (regainReply(net, msg)) return
+        if (operReply(net, msg, time)) return
         when (msg.command) {
             "005" -> {
                 readSupport(net, client)
                 console(net, p.drop(1).joinToString(" "), time = time)
+            }
+            // UnrealIRCd, al dar el estado de operador: qué avisos del servidor se van a recibir.
+            "008" -> console(net, "Avisos del servidor que recibes como operador: ${msg.param(1)}", time = time)
+            "221" -> {
+                setUmodes(net, msg.param(1).filter { it.isLetter() }, time)
+                console(net, "Tus modos de usuario: ${msg.param(1)}", time = time)
             }
             "301" -> {
                 val nick = msg.param(1)
@@ -1848,7 +2155,7 @@ class ChatEngine(
                     add(b, LineKind.ERROR, Numerics.error(msg.command, p)?.first ?: "$nick no está conectado ahora mismo.", time = time, store = false)
                 }
             }
-            "900" -> console(net, "Has iniciado sesión como ${msg.param(2)}.", time = time)
+            "900" -> console(net, "Has iniciado sesión como ${msg.param(2)}${if (client.saslCurrent == IrcClient.SaslMech.EXTERNAL) " con tu certificado" else ""}.", time = time)
             "902", "904", "905", "906", "908" -> console(net, msg.last, LineKind.ERROR, time)
             else -> {
                 val code = msg.command.toIntOrNull() ?: 0
@@ -1910,7 +2217,7 @@ class ChatEngine(
         }
         if (b.kind == BufferKind.STATUS) {
             c.send(text)
-            add(b, LineKind.SERVER, "→ $text")
+            add(b, LineKind.SERVER, "→ " + hideSecrets(text))
             return
         }
         val echo = c.has("echo-message")
@@ -1922,6 +2229,16 @@ class ChatEngine(
             if (b.kind == BufferKind.CHANNEL) b.talkers[Irc.lower(net.nick)] = line.time
         }
         if (c.silence() > 30_000) c.nudge(15_000)
+    }
+
+    /** Una orden escrita tal cual en la consola, sin las contraseñas que lleve: lo que se ve queda en pantalla. */
+    private fun hideSecrets(line: String): String {
+        val words = line.trim().split(SPACES)
+        return when (words[0].uppercase()) {
+            "OPER" -> if (words.size > 2) "${words[0]} ${words[1]} ••••" else line
+            "PASS" -> if (words.size > 1) "${words[0]} ••••" else line
+            else -> line
+        }
     }
 
     private fun command(b: Buf, input: String) {
@@ -2029,6 +2346,7 @@ class ChatEngine(
                 askList(net)
                 info(b, "Pidiendo la lista de canales: la verás en «Explorar».")
             }
+            "oper" -> askOper(b, words, rest)
             "quit", "disconnect" -> turnOff(net, args.ifEmpty { settings.quitMessage })
             "raw", "quote" -> if (args.isEmpty()) usage("/raw ORDEN parámetros") else server(args)
             else -> server(if (args.isEmpty()) name.uppercase() else "${name.uppercase()} $args")
@@ -2062,6 +2380,15 @@ class ChatEngine(
         const val NUDGE_GRACE = 8_000L
         const val LOST_GRACE = 4_000L
         const val WAITING_NETWORK = "Esperando a que vuelva la conexión a internet."
+
+        /** Espera tras entrar en una red antes de pedir el estado de operador. */
+        const val OPER_DELAY = 1_000L
+
+        /** Margen para atribuir una respuesta del servidor al último OPER enviado. */
+        const val OPER_REPLY_WINDOW = 30_000L
+        const val OPER_GRANTED = "Ya eres operador de esta red."
+        const val OPER_GONE = "Ya no eres operador de esta red."
+        const val OPER_DENIED = "El servidor no te ha dado el estado de operador"
 
         /** Esperas entre reintentos de conexión (ms): rápido al principio, cada cinco minutos como mucho. */
         val RETRY_DELAYS = longArrayOf(2_000, 5_000, 10_000, 20_000, 40_000, 80_000, 120_000, 180_000, 300_000)

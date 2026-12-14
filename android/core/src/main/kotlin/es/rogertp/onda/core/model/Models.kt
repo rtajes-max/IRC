@@ -24,6 +24,19 @@ data class NetworkConfig(
     val autojoin: List<String> = emptyList(),
     val allowInvalidCert: Boolean = false,
     val autoconnect: Boolean = true,
+    /**
+     * Huella del certificado de cliente guardado que se presenta al conectar a esta red (solo con conexión
+     * cifrada). Vacío: ninguno. El certificado y su clave viven en el almacén de certificados, no aquí.
+     */
+    val cert: String = "",
+    /** Iniciar sesión en la cuenta con el certificado (SASL EXTERNAL); si la red aún no lo conoce, se prueba la contraseña. */
+    val saslExternal: Boolean = false,
+    /** Nombre de operador de red en este servidor. Vacío: aquí no se es operador. */
+    val operName: String = "",
+    /** Contraseña de operador, si el servidor la pide además del certificado (o en su lugar). */
+    val operPassword: String = "",
+    /** Pedir el estado de operador nada más conectar (si no, a mano con /oper). */
+    val operAuto: Boolean = true,
 )
 
 @Serializable
@@ -98,6 +111,15 @@ data class NetworkStatus(
     val aside: Boolean = false,
     /** Apodo que se quiere aquí y ahora mismo está ocupado: se cogerá en cuanto quede libre. Vacío si no hay. */
     val pendingNick: String = "",
+    /** Ahora mismo se es operador de esta red. */
+    val oper: Boolean = false,
+    /** La red tiene guardado un nombre de operador: se puede pedir el estado. */
+    val canOper: Boolean = false,
+    /**
+     * Se ha iniciado sesión con la contraseña porque la red aún no conoce el certificado: se puede dar de alta
+     * en la cuenta (véase ChatEngine.enrollCert).
+     */
+    val certUnknown: Boolean = false,
 )
 
 enum class BufferKind { STATUS, CHANNEL, QUERY }

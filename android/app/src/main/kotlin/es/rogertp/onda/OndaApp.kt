@@ -5,12 +5,14 @@ import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import es.rogertp.onda.core.cert.SecretBox
 import es.rogertp.onda.core.engine.ChatEngine
 import es.rogertp.onda.core.engine.FileStorage
 import es.rogertp.onda.core.net.SocketTransports
 import es.rogertp.onda.core.net.TransportFactory
 import es.rogertp.onda.service.ConnectionService
 import es.rogertp.onda.service.Connectivity
+import es.rogertp.onda.service.KeystoreBox
 import es.rogertp.onda.service.Notifier
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.FlowPreview
@@ -38,7 +40,7 @@ open class OndaApp : Application() {
     override fun onCreate() {
         super.onCreate()
         notifier = Notifier(this).also { it.createChannels() }
-        engine = ChatEngine(FileStorage(File(filesDir, "onda")), transports())
+        engine = ChatEngine(FileStorage(File(filesDir, "onda")), transports(), secrets = secrets())
         engine.clientVersion = "Onda IRC ${BuildConfig.VERSION_NAME} (Android)"
         engine.onError = { Log.e("Onda", "Fallo interno del motor", it) }
 
@@ -71,6 +73,9 @@ open class OndaApp : Application() {
 
     /** Cómo se abren las conexiones (las pruebas lo cambian para hablar con un servidor de mentira). */
     protected open fun transports(): TransportFactory = SocketTransports
+
+    /** Con qué se cifran en disco las contraseñas y las claves de los certificados: el almacén de claves de Android. */
+    protected open fun secrets(): SecretBox? = KeystoreBox()
 
     private fun syncService() {
         if (serviceWanted == serviceRunning) return

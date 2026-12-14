@@ -1,22 +1,61 @@
 package es.rogertp.onda.core.engine
 
+import es.rogertp.onda.core.cert.Certs
 import java.io.Closeable
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
+import java.security.Principal
+import java.security.PrivateKey
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509ExtendedKeyManager
+import javax.net.ssl.X509TrustManager
 import kotlin.concurrent.thread
 
 /**
  * Un servidor IRC de mentira para las pruebas: escucha en un puerto local y contesta lo imprescindible
- * (registro, capacidades, cuenta, canales, eco de mensajes, historial, lista de canales, WHOIS).
+ * (registro, capacidades, cuenta, canales, eco de mensajes, historial, lista de canales, WHOIS, operadores).
+ *
+ * Con [tls], la conexión va cifrada (con un certificado de usar y tirar) y el servidor pide al cliente el suyo,
+ * como hacen los servidores de IRC: así se prueban los operadores y las cuentas que se reconocen por certificado.
  */
-class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix batch echo-message draft/chathistory draft/event-playback sasl=PLAIN") : Closeable {
-    private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+class FakeIrcd(
+    private val caps: String = "server-time message-tags multi-prefix batch echo-message draft/chathistory draft/event-playback sasl=PLAIN",
+    tls: Boolean = false,
+) : Closeable {
+    /** Un operador dado de alta en el servidor: se le reconoce por la huella de su certificado, por contraseña o por las dos cosas. */
+    class Oper(val certfp: String? = null, val password: String? = null, val auto: Boolean = false)
+
+    private val server: ServerSocket = if (tls) secureServer() else ServerSocket(0, 50, InetAddress.getLoopbackAddress())
     val port: Int get() = server.localPort
+
+    /** Operadores del servidor, por nombre. */
+    val opers = ConcurrentHashMap<String, Oper>()
+
+    /**
+     * Contesta a OPER como UnrealIRCd (cambio de modo, aviso 008 y 381; 464 si no vale la contraseña o el
+     * certificado). Si no, como Ergo (381 y luego el modo; 491 para cualquier rechazo).
+     */
+    @Volatile
+    var unreal = false
+
+    /** Cuentas que se reconocen por certificado (SASL EXTERNAL): huella → cuenta. */
+    val certAccounts = ConcurrentHashMap<String, String>()
+
+    /** El servidor acepta (o no) la contraseña de la cuenta (SASL PLAIN). */
+    @Volatile
+    var plainOk = true
     val sessions = CopyOnWriteArrayList<Session>()
 
     /** Conexiones aceptadas desde que arrancó (las sesiones cerradas salen de [sessions]; esta cuenta no baja). */
@@ -58,6 +97,14 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
         var user = false
         var welcomed = false
         var negotiating = false
+
+        /** Huella (SHA-256) del certificado con el que se ha presentado el cliente; null si no ha presentado ninguno. */
+        @Volatile
+        var certfp: String? = null
+
+        @Volatile
+        var oper = false
+        private var mech = ""
         val acked = HashSet<String>()
         val joined = CopyOnWriteArrayList<String>()
         private val out = socket.getOutputStream()
@@ -81,6 +128,12 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
 
         fun run() {
             try {
+                (socket as? SSLSocket)?.let { secure ->
+                    secure.startHandshake()
+                    certfp = runCatching { secure.session.peerCertificates.firstOrNull() }.getOrNull()?.let { cert ->
+                        MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
+                    }
+                }
                 socket.getInputStream().bufferedReader(Charsets.UTF_8).forEachLine { line ->
                     received.add(line)
                     if (!intercept(this, line)) handle(line)
@@ -97,6 +150,20 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
             num("004", "irc.prueba $version iow biklmnopstv")
             num("005", "PREFIX=(qaohv)~&@%+ CHANTYPES=# CHANMODES=beI,k,l,imnpst NETWORK=Pruebas MODES=4 :are supported by this server")
             num("422", ":No hay mensaje del día")
+            // Como Ergo con «auto» o UnrealIRCd con «auto-login»: a quien llega con el certificado de un operador, se le da sin pedirlo.
+            if (certfp != null && opers.values.any { it.auto && it.certfp == certfp }) grantOper()
+        }
+
+        private fun grantOper() {
+            oper = true
+            if (unreal) {
+                send(":$nick MODE $nick :+o")
+                num("008", "+bBcdfkqsSoO :Server notice mask")
+                num("381", ":You are now an IRC Operator")
+            } else {
+                num("381", ":You are now an IRC operator")
+                send(":$mask MODE $nick +o")
+            }
         }
 
         private fun tags(): String = if ("server-time" in acked) "@time=${Instant.now()};msgid=m${++msgSeq} " else ""
@@ -121,10 +188,34 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
                         welcome()
                     }
                 }
-                "AUTHENTICATE" -> if (first == "PLAIN") send("AUTHENTICATE +") else {
+                "AUTHENTICATE" -> if (first == "PLAIN" || first == "EXTERNAL") {
+                    mech = first
+                    send("AUTHENTICATE +")
+                } else if (mech == "EXTERNAL") {
+                    // Quién es lo dice el certificado de la conexión, no lo que mande.
+                    val account = certfp?.let { certAccounts[it] }
+                    if (account == null) num("904", ":SASL authentication failed") else {
+                        num("900", "$mask $account :Has iniciado sesión como $account")
+                        num("903", ":Autenticación correcta")
+                    }
+                } else if (!plainOk) {
+                    num("904", ":SASL authentication failed")
+                } else {
                     saslPayload = first
                     num("900", "$mask cuenta :Has iniciado sesión como cuenta")
                     num("903", ":Autenticación correcta")
+                }
+                "OPER" -> {
+                    val words = rest.split(' ').filter { it.isNotEmpty() }
+                    val password = if (words.size > 1) trailing else ""
+                    val known = opers[words.getOrElse(0) { "" }]
+                    when {
+                        oper -> if (unreal) send(":irc.prueba NOTICE $nick :*** You are already an IRC operator") else grantOper()
+                        known == null -> num("491", ":No O-lines for your host")
+                        (known.certfp != null && known.certfp != certfp) || (known.password != null && known.password != password) ->
+                            if (unreal) num("464", ":Password Incorrect") else num("491", ":No O-lines for your host")
+                        else -> grantOper()
+                    }
                 }
                 "NICK" -> {
                     val wanted = first.removePrefix(":")
@@ -155,7 +246,14 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
                     num("353", "= $chan :~Roger $nick")
                     num("366", "$chan :End of /NAMES list.")
                 }
-                "MODE" -> if (!rest.contains(' ')) num("324", "$first +nt")
+                "MODE" -> if (first.equals(nick, ignoreCase = true)) {
+                    // Los modos propios: consultarlos o renunciar al de operador.
+                    if (!rest.contains(' ')) num("221", if (oper) "+io" else "+i")
+                    else if (rest.substringAfter(' ').startsWith("-o") && oper) {
+                        oper = false
+                        send(":$mask MODE $nick -o")
+                    }
+                } else if (!rest.contains(' ')) num("324", "$first +nt")
                 "PART" -> {
                     joined.remove(first)
                     send(":$mask PART $first")
@@ -194,6 +292,38 @@ class FakeIrcd(private val caps: String = "server-time message-tags multi-prefix
                 "QUIT" -> close()
             }
         }
+    }
+
+    /** Un servidor cifrado que pide certificado al cliente y acepta el que traiga (como en IRC: solo importa su huella). */
+    private fun secureServer(): ServerSocket {
+        val own = Certs.client(Certs.generateIdentity("irc.prueba"))
+        val keys = object : X509ExtendedKeyManager() {
+            override fun chooseServerAlias(keyType: String?, issuers: Array<out Principal>?, socket: Socket?): String? = if (keyType == own.key.algorithm) "servidor" else null
+
+            override fun chooseEngineServerAlias(keyType: String?, issuers: Array<out Principal>?, engine: SSLEngine?): String? = if (keyType == own.key.algorithm) "servidor" else null
+
+            override fun getServerAliases(keyType: String?, issuers: Array<out Principal>?): Array<String> = arrayOf("servidor")
+
+            override fun getCertificateChain(alias: String?): Array<X509Certificate> = own.chain.toTypedArray()
+
+            override fun getPrivateKey(alias: String?): PrivateKey = own.key
+
+            override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?): String? = null
+
+            override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
+        }
+        val anyone = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        val context = SSLContext.getInstance("TLS")
+        context.init(arrayOf(keys), arrayOf(anyone), SecureRandom())
+        val secure = context.serverSocketFactory.createServerSocket(0, 50, InetAddress.getLoopbackAddress()) as SSLServerSocket
+        secure.wantClientAuth = true
+        return secure
     }
 
     init {

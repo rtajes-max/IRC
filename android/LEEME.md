@@ -17,6 +17,32 @@ Con el móvil conectado por USB y la depuración activada también vale `adb ins
 Va firmada con una clave de pruebas pública (ver [`firma/LEEME.md`](firma/LEEME.md)): sirve para probar, no para
 publicar.
 
+## Certificados y operadores de red
+
+Es un ajuste de cada red y viene apagado: está plegado al final de los datos de la red («Certificado y operador
+de red»; se llega desde **Yo → la red → Cambiar los datos de la red**) y solo hace falta donde lo pidan. Para qué
+vale un certificado lo decide quien administra el servidor, y cada programa de servidor lo apunta a su manera.
+
+- **Certificado**: «Crear uno» lo genera en el móvil y enseña su **huella** (SHA-256), que es lo que hay que
+  darle a quien administra la red («Copiar huella»). También se puede importar uno que ya tengas (archivos PEM;
+  si la clave lleva contraseña, la pide), exportarlo para llevarlo a otro aparato y eliminarlo. Vale el mismo
+  certificado en el móvil y en la versión de escritorio. Solo se presenta en conexiones cifradas.
+- **Tu cuenta, sin contraseña** («Iniciar sesión en mi cuenta con el certificado»): si la red aún no lo conoce y
+  hay una contraseña guardada, se entra con ella y la ficha de la red ofrece «Dar de alta mi certificado».
+- **Operador de red**: con tu nombre de operador guardado (y la contraseña, solo si la red la pide además), Onda
+  pide el estado al conectar. La ficha de la red dice «operador de red» y deja pedirlo o dejarlo; `/oper`
+  también vale.
+
+Las claves de los certificados y las contraseñas de las redes se guardan cifradas con el almacén de claves de
+Android cuando está disponible, en el espacio privado de la app.
+
+En el servidor, la huella se apunta así (más detalle en el `README.md` de la raíz, sección «Certificados y
+operadores de red»):
+
+- **Ergo** (`ircd.yaml`): en `opers:`, `certfp: "<huella>"` en el operador; con `auto: true` lo es nada más
+  conectar.
+- **UnrealIRCd** (`unrealircd.conf`): en el bloque `oper`, `password "<huella>" { certfp; };`.
+
 ## Cómo está organizada
 
 - **`core/`** — Kotlin puro, sin nada de Android: el protocolo IRC, el motor de chat (conexiones, canales,
@@ -47,3 +73,7 @@ uno en local e indica dónde escucha; sin estas variables, esas pruebas se salta
 ```sh
 ONDA_ERGO=127.0.0.1:6667 ONDA_ERGO_TLS=127.0.0.1:6697 ./gradlew :core:test --tests '*ErgoTest*'
 ```
+
+Las de operadores por certificado necesitan además que ese servidor tenga dados de alta dos operadores con su
+`certfp`, y los certificados (en PEM, con su clave) en `ONDA_ERGO_OPER=nombre:contraseña:/ruta/certificado.pem`
+y `ONDA_ERGO_OPER_AUTO=/ruta/certificado.pem` (este, con `auto: true`).

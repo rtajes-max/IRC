@@ -69,6 +69,7 @@ import es.rogertp.onda.ui.home.HomeScreen
 import es.rogertp.onda.ui.home.HomeState
 import es.rogertp.onda.ui.home.HomeTab
 import es.rogertp.onda.ui.home.HomeTabContent
+import es.rogertp.onda.ui.network.CertTools
 import es.rogertp.onda.ui.network.NetworkEditorScreen
 import es.rogertp.onda.ui.profile.ProfileScreen
 import es.rogertp.onda.ui.sheets.NetworkPickerSheet
@@ -290,6 +291,20 @@ private fun Main(engine: ChatEngine, config: AppConfig, version: String, openReq
                 if (chatKey?.let { BufferId.parse(it)?.network } == id) chatKey = null
             }
 
+            override fun requestOper(network: String) {
+                engine.requestOper(network)
+            }
+
+            override fun dropOper(network: String) {
+                engine.dropOper(network)
+            }
+
+            override fun enrollCert(network: String) {
+                engine.enrollCert(network)
+                // Lo que conteste NickServ sale en los mensajes del servidor: se abren para verlo.
+                openConsole(network)
+            }
+
             override fun openProfile() {
                 profile = true
             }
@@ -501,9 +516,17 @@ private fun ChatPane(
 @Composable
 private fun EditorPane(engine: ChatEngine, config: AppConfig, id: String, onDone: () -> Unit, onCreated: (NetworkConfig) -> Unit) {
     val initial = remember(id) { config.networks.firstOrNull { it.id == id } }
+    val certs = remember(engine) {
+        CertTools(
+            store = engine.certs,
+            remove = { engine.removeCert(it) },
+            usedBy = { fp -> engine.config.value.networks.filter { it.cert == fp }.map { it.name } },
+        )
+    }
     NetworkEditorScreen(
         initial = initial,
         takenIds = config.networks.map { it.id },
+        certs = certs,
         onSave = {
             engine.saveNetwork(it)
             // Una red escrita a mano es, igual que una de la lista, la red a la que se cambia.

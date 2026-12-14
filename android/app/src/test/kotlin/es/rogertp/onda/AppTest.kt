@@ -60,8 +60,8 @@ class PruebaApp : OndaApp() {
         super.onCreate()
     }
 
-    override fun transports(): TransportFactory = TransportFactory { _, _, _, _, timeout ->
-        SocketTransports.open("127.0.0.1", ircd.port, false, false, timeout)
+    override fun transports(): TransportFactory = TransportFactory { _, _, _, _, timeout, _ ->
+        SocketTransports.open("127.0.0.1", ircd.port, false, false, timeout, null)
     }
 
     /** Las mismas conexiones de mentira, para montar otro motor como haría la app al arrancar de nuevo. */
