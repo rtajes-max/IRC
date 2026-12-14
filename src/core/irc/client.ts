@@ -13,7 +13,13 @@ export interface IrcOptions {
   username?: string;
   realname?: string;
   password?: string;
-  sasl?: { account: string; password: string };
+  /** Certificado de cliente (PEM) que se presenta en la conexión cifrada: el servidor reconoce a quien conecta por su huella. */
+  clientCert?: { cert: string; key: string };
+  /**
+   * Inicio de sesión en la cuenta: con el certificado (EXTERNAL), con contraseña (PLAIN) o, si están las dos
+   * cosas, primero el certificado y, si el servidor no lo reconoce, la contraseña.
+   */
+  sasl?: { account?: string; password?: string; external?: boolean };
   autojoin?: string[];
   version?: string;
 }
@@ -73,6 +79,9 @@ export type PastEvent = {
   | { type: 'topic'; topic: string }
   | { type: 'mode'; modes: string; args: string[] }
 );
+
+/** Formas de iniciar sesión en la cuenta: con el certificado de cliente o con contraseña. */
+export type SaslMech = 'EXTERNAL' | 'PLAIN';
 
 /** Un lote de líneas que el servidor manda juntas; el de historial dice además de qué chat es. */
 interface Batch {
@@ -153,6 +162,10 @@ export class IrcClient extends EventEmitter {
   private inbuf: Buffer = Buffer.alloc(0);
   private capPending = 0;
   private capLsBuffer: string[] = [];
+  /** Inicio de sesión: la forma que se está probando, las que quedan por probar y las que ya han fallado. */
+  private saslMech: SaslMech | '' = '';
+  private saslPending: SaslMech[] = [];
+  private saslFailed: SaslMech[] = [];
   private batches = new Map<string, Batch>();
   private prefixModes = 'ov';
   private prefixChars = '@+';
@@ -212,12 +225,27 @@ export class IrcClient extends EventEmitter {
       const user = this.opts.username || this.opts.nick;
       this.sendNow(formatMessage('USER', [user, '0', '*', this.opts.realname || user]));
     };
-    const sock = this.opts.tls
-      ? tls.connect(
-          { host, port, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: this.opts.rejectUnauthorized !== false },
-          onConnect,
-        )
-      : net.connect({ host, port }, onConnect);
+    let sock: net.Socket;
+    try {
+      sock = this.opts.tls
+        ? tls.connect(
+            {
+              host, port, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: this.opts.rejectUnauthorized !== false,
+              // Con certificado de cliente, el servidor lo pide durante el saludo cifrado y calcula su huella.
+              ...(this.opts.clientCert ? { cert: this.opts.clientCert.cert, key: this.opts.clientCert.key } : {}),
+            },
+            onConnect,
+          )
+        : net.connect({ host, port }, onConnect);
+    } catch (err) {
+      // Un certificado de cliente que no se puede usar: reintentar no lo arregla, así que se da por cerrada a propósito.
+      this.closedByUser = true;
+      queueMicrotask(() => {
+        this.emit('error', err);
+        this.emit('close', { wasConnected: false, byUser: true });
+      });
+      return;
+    }
     this.socket = sock;
     sock.on('data', (d: Buffer) => this.onData(d));
     // Vigilancia: si el servidor calla, se le pregunta; si sigue callado, la conexión se da por caída.
@@ -235,6 +263,8 @@ export class IrcClient extends EventEmitter {
       this.registered = false;
       this.userModes = '';
       this.caps.clear();
+      this.saslMech = '';
+      this.saslPending = [];
       this.channels.clear();
       this.queue = [];
       if (this.drainTimer) clearInterval(this.drainTimer);
@@ -455,8 +485,11 @@ export class IrcClient extends EventEmitter {
         this.handleCap(msg);
         return;
       case 'AUTHENTICATE':
-        if (p[0] === '+' && this.opts.sasl) {
-          const { account, password } = this.opts.sasl;
+        if (p[0] !== '+') return;
+        // Con el certificado no hay nada que decir: quién eres ya lo sabe el servidor por la conexión.
+        if (this.saslMech === 'EXTERNAL') this.sendNow('AUTHENTICATE +');
+        else if (this.saslMech === 'PLAIN' && this.opts.sasl) {
+          const { account = '', password = '' } = this.opts.sasl;
           const b64 = Buffer.from(`${account}\0${account}\0${password}`).toString('base64');
           for (let i = 0; i < b64.length; i += 400) this.sendNow('AUTHENTICATE ' + b64.slice(i, i + 400));
           if (b64.length % 400 === 0) this.sendNow('AUTHENTICATE +');
@@ -466,12 +499,21 @@ export class IrcClient extends EventEmitter {
         this.emit('loggedin', p[2] ?? '');
         return;
       case '903':
-        this.emit('sasl', true, p[p.length - 1]);
+        this.emit('sasl', true, p[p.length - 1], this.saslMech, this.saslFailed);
+        this.saslMech = '';
+        this.saslPending = [];
         if (!this.registered) this.sendNow('CAP END');
         return;
       case '902': case '904': case '905': case '906': case '908':
         if (msg.command !== '908') {
-          this.emit('sasl', false, p[p.length - 1]);
+          if (this.saslMech) this.saslFailed.push(this.saslMech);
+          // Si queda otra forma de entrar (la contraseña, tras fallar el certificado), se prueba antes de rendirse.
+          if (this.saslPending.length && !this.registered) {
+            this.nextSasl();
+            return;
+          }
+          this.emit('sasl', false, p[p.length - 1], this.saslMech, this.saslFailed);
+          this.saslMech = '';
           if (!this.registered) this.sendNow('CAP END');
         }
         return;
@@ -673,7 +715,7 @@ export class IrcClient extends EventEmitter {
         fresh.push(name);
       }
       this.capLsBuffer = [];
-      const want = fresh.filter((c) => !this.caps.has(c) && (WANTED_CAPS.includes(c) || (c === 'sasl' && !!this.opts.sasl && !this.registered)));
+      const want = fresh.filter((c) => !this.caps.has(c) && (WANTED_CAPS.includes(c) || (c === 'sasl' && this.wantsSasl() && !this.registered)));
       if (want.length) {
         this.capPending++;
         this.sendNow('CAP REQ :' + want.join(' '));
@@ -706,8 +748,46 @@ export class IrcClient extends EventEmitter {
   private afterCapReply(): void {
     if (this.registered || this.capPending > 0) return;
     this.emit('caps', [...this.caps]);
-    if (this.caps.has('sasl') && this.opts.sasl) this.sendNow('AUTHENTICATE PLAIN');
-    else this.sendNow('CAP END');
+    if (this.caps.has('sasl') && this.wantsSasl()) {
+      this.saslFailed = [];
+      this.saslPending = this.saslPlan();
+      if (this.saslPending.length) {
+        this.nextSasl();
+        return;
+      }
+      // El servidor admite cuentas, pero no de la forma configurada (p. ej. no acepta certificados).
+      this.emit('sasl', false, '', this.opts.sasl?.external ? 'EXTERNAL' : 'PLAIN', []);
+    }
+    this.sendNow('CAP END');
+  }
+
+  /** Se quiere iniciar sesión con el certificado y hay uno que presentar (en una conexión cifrada). */
+  get wantsExternal(): boolean {
+    return !!this.opts.sasl?.external && !!this.opts.tls && !!this.opts.clientCert;
+  }
+
+  /** ¿Hay con qué iniciar sesión? Un certificado (en una conexión cifrada) o una cuenta con su contraseña. */
+  private wantsSasl(): boolean {
+    const s = this.opts.sasl;
+    return !!s && ((!!s.external && !!this.opts.tls && !!this.opts.clientCert) || (!!s.account && !!s.password));
+  }
+
+  /** Las formas de iniciar sesión que se van a probar, por orden: lo configurado que el servidor diga admitir. */
+  private saslPlan(): SaslMech[] {
+    const s = this.opts.sasl;
+    if (!s) return [];
+    // Con CAP 3.2 el servidor dice cuáles admite («sasl=PLAIN,EXTERNAL»); si no lo dice, se prueba sin más.
+    const offered = (this.availableCaps.get('sasl') ?? '').toUpperCase().split(',').filter(Boolean);
+    const ok = (m: SaslMech) => !offered.length || offered.includes(m);
+    const plan: SaslMech[] = [];
+    if (s.external && this.opts.tls && this.opts.clientCert && ok('EXTERNAL')) plan.push('EXTERNAL');
+    if (s.account && s.password && ok('PLAIN')) plan.push('PLAIN');
+    return plan;
+  }
+
+  private nextSasl(): void {
+    this.saslMech = this.saslPending.shift() ?? '';
+    if (this.saslMech) this.sendNow('AUTHENTICATE ' + this.saslMech);
   }
 
   /** Grupos de modos de canal según el servidor: listas, con parámetro siempre, con parámetro al poner, sin parámetro. */

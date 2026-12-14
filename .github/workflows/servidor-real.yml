@@ -1,0 +1,37 @@
+name: Servidor real
+# Onda contra irc.rogertp.es de verdad (RogerNet, con UnrealIRCd): lo que los servidores de las otras pruebas no
+# pueden decir. Dos personas de prueba entran en un canal de usar y tirar, se escriben y salen: el cliente IRC a
+# secas y la aplicación entera sin su ventana. No se registran cuentas ni se pide el estado de operador.
+#
+# Se lanza a mano (Actions → «Servidor real» → «Run workflow») y sola cuando cambia el núcleo de la aplicación o la
+# propia prueba. No va con cada cambio de ventanas o de documentación: es el servidor de verdad, con gente dentro.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'src/core/**'
+      - 'scripts/smoke.ts'
+      - '.github/workflows/servidor-real.yml'
+permissions:
+  contents: read
+concurrency:
+  # De una en una, también con la de Android: el servidor limita las conexiones seguidas desde un mismo sitio.
+  group: servidor-real
+  cancel-in-progress: false
+jobs:
+  escritorio:
+    name: Escritorio contra irc.rogertp.es
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      # La prueba usa el núcleo de la aplicación (el de detrás de la ventana), no la ventana: no hace falta Electron.
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      - name: Prueba de humo contra el servidor real
+        run: npm run smoke -- irc.rogertp.es 6697 --traza --channel "#onda-prueba-${{ github.run_number }}"

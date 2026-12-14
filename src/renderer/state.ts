@@ -1,5 +1,5 @@
 /** Estado compartido de la interfaz: sesiones, búferes, ajustes y ventana activa. */
-import type { BufferType, DccInfo, Line, NetworkConfig, NickEntry, SessionInfo, Settings } from '../core/types';
+import type { BufferType, CertInfo, DccInfo, Line, NetworkConfig, NickEntry, SessionInfo, Settings } from '../core/types';
 import { key } from './dom';
 
 export const STATUS = '*';
@@ -35,6 +35,8 @@ export const st = {
   active: { sid: LOCAL, buffer: STATUS },
   settings: null as unknown as Settings,
   networks: [] as NetworkConfig[],
+  /** Certificados de cliente guardados (solo sus datos: las claves no llegan a la ventana). */
+  certs: [] as CertInfo[],
 };
 
 export function newBuffer(name: string, type: BufferType): BufferState {

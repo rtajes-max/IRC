@@ -66,6 +66,7 @@ export const COMMAND_HELP: CommandGroup[] = [
       { syntax: '/kb nick[,nick…] [motivo]', text: 'Veta su máquina y le expulsa.' },
       { syntax: '/ub [#canal] [máscara|nick]', text: 'Quita tu último veto, esa máscara o los vetos de ese nick.' },
       { syntax: '/mode #canal modos', text: 'Cambia los modos del canal.' },
+      { syntax: '/oper [nombre [contraseña]]', text: 'Pide el estado de operador de red; a secas usa los datos guardados en la red (y su certificado).' },
       { syntax: '/netban nick [1d] [motivo]', text: 'Veto en toda la red (solo operadores de red).' },
     ],
   },

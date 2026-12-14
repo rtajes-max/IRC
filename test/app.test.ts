@@ -554,6 +554,58 @@ describe('ausencia, lag y protección contra inundaciones', () => {
   }, 20000);
 });
 
+describe('ventana de estado al entrar', () => {
+  it('no enseña lo que el servidor dice para el programa (004 y 005), que los guiones sí reciben', async () => {
+    const net = await import('node:net');
+    // Lo que dice RogerNet (UnrealIRCd, en español) al entrar.
+    const welcome = [
+      ':srv 001 yo :Bienvenido a la red IRC RogerNet yo!u@h',
+      ':srv 002 yo :Tu servidor es srv, con la versión UnrealIRCd-6.2.8',
+      ':srv 004 yo srv UnrealIRCd-6.2.8 diopqrstwxzBDGHIRSTWZ beIcdfiklmnoprstvzCDFGHKLMNOPQRSTVZ',
+      ':srv 005 yo AWAYLEN=307 CHANTYPES=# NETWORK=RogerNet PREFIX=(ov)@+ :son las opciones admitidas por este servidor',
+      ':srv 396 yo 391F67A8.IP :es ahora tu host visible',
+      ':srv 251 yo :Hay 1 usuarios y 0 invisibles en 1 servidores',
+      ':srv 265 yo 1 1 :Usuarios locales actuales: 1, máximo: 1',
+      ':srv 266 yo 1 1 :Usuarios globales actuales: 1, máximo: 1',
+      ':srv 221 yo +iwxz',
+      ':srv 376 yo :Fin del comando /MOTD.',
+    ];
+    const srv = net.createServer((x) => {
+      x.setEncoding('utf8');
+      x.on('error', () => undefined);
+      x.on('data', (d: string) => {
+        if (d.includes('USER ')) x.write(welcome.join('\r\n') + '\r\n');
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as import('node:net').AddressInfo).port;
+    const app = new AppCore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'onda-estado-')) });
+    app.saveScript('raw', 'raw 005:*:{ echo -s guion: el 005 trae $2 }');
+    const ev: UiEvent[] = [];
+    app.on('ui', (e: UiEvent) => ev.push(e));
+    const sid = app.connect({ name: 'L', host: '127.0.0.1', port, tls: false, nick: 'yo' });
+    const status = () => ev.flatMap((e) => (e.type === 'line' && e.sid === sid && e.buffer === STATUS ? [e.line.text] : []));
+    await waitFor(() => status().includes('Fin del comando /MOTD.'), 'bienvenida');
+    expect(status()).toEqual([
+      `Conectando a 127.0.0.1:${port}…`,
+      'Bienvenido a la red IRC RogerNet yo!u@h',
+      'Tu servidor es srv, con la versión UnrealIRCd-6.2.8',
+      'guion: el 005 trae AWAYLEN=307',
+      '391F67A8.IP es ahora tu host visible',
+      'Hay 1 usuarios y 0 invisibles en 1 servidores',
+      'Usuarios locales actuales: 1, máximo: 1',
+      'Usuarios globales actuales: 1, máximo: 1',
+      'Tus modos de usuario: +iwxz',
+      'Fin del comando /MOTD.',
+    ]);
+    // Lo que no se enseña se aprovecha igual: el nombre de la red y sus rangos salen del 005.
+    const last = [...ev].reverse().find((e) => e.type === 'session' && e.sid === sid);
+    expect(last).toMatchObject({ network: 'RogerNet', state: 'connected' });
+    app.shutdown();
+    srv.close();
+  });
+});
+
 describe('WHOIS y lista de canales', () => {
   it('el WHOIS sale en la ventana activa y /list abre la lista aunque falte el 321', async () => {
     const net = await import('node:net');
@@ -595,6 +647,114 @@ describe('WHOIS y lista de canales', () => {
     expect(list?.type === 'chanlist' && list.channels.map((c) => c.name)).toEqual(['#dos', '#uno']);
     expect(ev.some((e) => e.type === 'line' && e.line.text.includes('#uno 12'))).toBe(false);
     void sock;
+    app.shutdown();
+    srv.close();
+  });
+
+  it('si la red no da la lista a quien acaba de llegar (UnrealIRCd), se espera y se pide sola, una vez', async () => {
+    const net = await import('node:net');
+    // `after`: segundos que el servidor exige llevar conectado; `stubborn`: se niega siempre, diga lo que diga.
+    const fake = async (after: number, stubborn = false, said = `You must be connected for at least ${after} seconds before you can use this command`) => {
+      const asked: number[] = [];
+      let since = 0;
+      const srv = net.createServer((x) => {
+        x.setEncoding('utf8');
+        x.on('error', () => undefined);
+        let buf = '';
+        x.on('data', (d: string) => {
+          buf += d;
+          let i: number;
+          while ((i = buf.indexOf('\r\n')) !== -1) {
+            const line = buf.slice(0, i);
+            buf = buf.slice(i + 2);
+            if (line.startsWith('USER ')) {
+              since = Date.now();
+              x.write(':srv 001 yo :Hola\r\n:srv 004 yo srv UnrealIRCd-6.2.8 diopqrstwxz beIcdfiklmnoprstvz\r\n:srv 376 yo :Fin\r\n');
+            } else if (line === 'LIST') {
+              asked.push(Date.now() - since);
+              if (stubborn || Date.now() - since < after * 1000) x.write(`:srv 421 yo LIST :${said}\r\n`);
+              else x.write(':srv 321 yo Channel :Users  Name\r\n:srv 322 yo #bar 7 :[+nt] El bar\r\n:srv 323 yo :End of /LIST\r\n');
+            }
+          }
+        });
+      });
+      await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+      const app = new AppCore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'onda-list-')) });
+      const ev: UiEvent[] = [];
+      app.on('ui', (e: UiEvent) => ev.push(e));
+      const sid = app.connect({ name: 'U', host: '127.0.0.1', port: (srv.address() as import('node:net').AddressInfo).port, tls: false, nick: 'yo' });
+      await waitFor(() => ev.some((e) => e.type === 'session' && e.state === 'connected'), 'conectado');
+      const lines = () => ev.flatMap((e) => (e.type === 'line' ? [e.line.text] : []));
+      const end = () => {
+        app.shutdown();
+        srv.close();
+      };
+      return { app, ev, sid, asked, lines, end };
+    };
+
+    // Lo normal: el servidor pide llevar un rato; la app lo cuenta, espera lo que falta y la pide ella.
+    const a = await fake(1);
+    a.app.input(a.sid, STATUS, '/list');
+    await waitFor(() => a.ev.some((e) => e.type === 'chanlist:wait'), 'aviso de espera');
+    const wait = a.ev.find((e) => e.type === 'chanlist:wait');
+    expect(wait).toMatchObject({ sid: a.sid, need: 1 });
+    expect(wait?.type === 'chanlist:wait' && wait.seconds).toBeGreaterThanOrEqual(1);
+    expect(wait?.type === 'chanlist:wait' && wait.seconds).toBeLessThanOrEqual(2);
+    expect(a.ev.some((e) => e.type === 'chanlist:error')).toBe(false);
+    expect(a.lines().some((t) => /no da la lista de canales hasta llevar 1 s conectado/.test(t))).toBe(true);
+    // Lo que dice el servidor («orden desconocida») no se enseña tal cual: confunde más que ayuda.
+    expect(a.lines().some((t) => t.includes('You must be connected'))).toBe(false);
+    await waitFor(() => a.ev.some((e) => e.type === 'chanlist'), 'la lista, pedida sola', 6000);
+    const got = a.ev.find((e) => e.type === 'chanlist');
+    expect(got?.type === 'chanlist' && got.channels).toEqual([{ name: '#bar', users: 7, topic: '[+nt] El bar' }]);
+    expect(a.asked.length).toBe(2);
+    expect(a.asked[1]).toBeGreaterThanOrEqual(1000);
+    a.end();
+
+    // Si aun así se niega, no se insiste: se cuenta lo que dice y ahí queda.
+    const b = await fake(1, true);
+    b.app.input(b.sid, STATUS, '/list');
+    await waitFor(() => b.ev.some((e) => e.type === 'chanlist:error'), 'rechazo tras repetir', 6000);
+    expect(b.asked.length).toBe(2);
+    expect(b.ev.find((e) => e.type === 'chanlist:error')).toMatchObject({ text: expect.stringContaining('at least 1 seconds') });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(b.asked.length).toBe(2);
+    b.end();
+
+    // Y si no habla de esperar (orden desactivada en esa red), no hay nada que esperar.
+    const c = await fake(0, true, 'This command is disabled by the network administrator');
+    c.app.input(c.sid, STATUS, '/list');
+    await waitFor(() => c.ev.some((e) => e.type === 'chanlist:error'), 'rechazo sin espera');
+    expect(c.ev.some((e) => e.type === 'chanlist:wait')).toBe(false);
+    expect(c.asked.length).toBe(1);
+    expect(c.ev.find((e) => e.type === 'chanlist:error')).toMatchObject({ text: 'This command is disabled by the network administrator' });
+    c.end();
+  }, 20000);
+
+  it('si la conexión se corta con la lista a medias, su ventana no se queda esperando', async () => {
+    const net = await import('node:net');
+    let sock: import('node:net').Socket | undefined;
+    const srv = net.createServer((x) => {
+      sock = x;
+      x.setEncoding('utf8');
+      x.on('error', () => undefined);
+      x.on('data', (d: string) => {
+        if (d.includes('USER ')) x.write(':srv 001 yo :Hola\r\n:srv 376 yo :Fin\r\n');
+        if (d.includes('LIST')) x.write(':srv 321 yo Channel :Users  Name\r\n:srv 322 yo #bar 7 :El bar\r\n');
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const app = new AppCore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'onda-list-')) });
+    const ev: UiEvent[] = [];
+    app.on('ui', (e: UiEvent) => ev.push(e));
+    const sid = app.connect({ name: 'U', host: '127.0.0.1', port: (srv.address() as import('node:net').AddressInfo).port, tls: false, nick: 'yo' });
+    await waitFor(() => ev.some((e) => e.type === 'session' && e.state === 'connected'), 'conectado');
+    app.input(sid, STATUS, '/list');
+    await new Promise((r) => setTimeout(r, 200));
+    sock?.destroy();
+    await waitFor(() => ev.some((e) => e.type === 'chanlist:error'), 'aviso de corte');
+    expect(ev.find((e) => e.type === 'chanlist:error')).toMatchObject({ sid, text: 'se ha cortado la conexión' });
+    expect(ev.some((e) => e.type === 'chanlist')).toBe(false);
     app.shutdown();
     srv.close();
   });

@@ -121,6 +121,15 @@ export function describeNumeric(msg: IrcMessage): NumericView | null {
       return { where: 'channel', channel: nick, text: `Canal creado el ${when(p[2] ?? '')}`, kind: 'info' };
     case '324':
       return { where: 'channel', channel: nick, text: `Modos del canal: ${p.slice(2).join(' ')}`, kind: 'info' };
+    case '221':
+      return { where: 'status', text: `Tus modos de usuario: ${nick}`, kind: 'info' };
+    case '265':
+    case '266':
+      // Antes de la frase van las mismas cifras, sueltas («1 2 :Current local users 1, max 2»): con la frase basta.
+      return { where: 'status', text: last };
+    case '008':
+      // UnrealIRCd, al dar el estado de operador: qué avisos del servidor se van a recibir.
+      return { where: 'status', text: `Avisos del servidor que recibes como operador: ${nick}`, kind: 'info' };
   }
   return null;
 }

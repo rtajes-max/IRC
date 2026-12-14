@@ -270,6 +270,7 @@ body.status-top #statusbar { border-top: 0; border-bottom: 1px solid var(--btn-e
 #sb-net.connecting::before { background: #e0b341; }
 #sb-net.disconnected::before { background: var(--error); }
 #sb-away { color: var(--warn); font-weight: 600; }
+#sb-oper { color: var(--accent-deep); font-weight: 600; }
 #sb-note { padding: 1px 10px; border-radius: 999px; color: var(--error); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 
 #find { display: flex; align-items: center; gap: 8px; padding: 5px 10px; }
@@ -515,7 +516,19 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 18px 0
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
 .grid label { display: flex; flex-direction: column; gap: 3px; font-size: 0.9em; color: var(--muted); }
 .grid label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); }
-.grid label.full { grid-column: 1 / -1; }
+.grid label.full, .grid div.full { grid-column: 1 / -1; }
+.grid div.field { display: flex; flex-direction: column; gap: 3px; }
+.grid .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 0.9em; }
+.grid .row select { flex: 1; min-width: 0; }
+/* Lo que casi nadie necesita (certificado, operador de red) va plegado hasta que se abre. */
+details.more { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+details.more > summary { cursor: pointer; font-weight: 600; }
+details.more > .hint { margin: 6px 0 10px; }
+.cert-info { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.cert-info .hint { margin: 0; }
+.cert-info .note { font-size: 0.9em; color: var(--accent-deep); }
+.cert-fp { font-size: 0.9em; color: var(--muted); }
+.cert-fp code { display: block; margin-top: 2px; font-family: var(--mono); font-size: 12px; color: var(--text); word-break: break-all; user-select: all; }
 .grid textarea { font-family: var(--mono); font-size: 12.5px; resize: vertical; }
 
 #saved-networks { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }

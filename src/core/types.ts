@@ -18,12 +18,54 @@ export interface NetworkConfig {
   password?: string;
   saslAccount?: string;
   saslPassword?: string;
+  /** Certificado de cliente que se presenta en esta red: la huella de uno de los guardados (véase `CertInfo`). */
+  cert?: string;
+  /** Iniciar sesión en la cuenta con el certificado (SASL EXTERNAL), sin contraseña. */
+  saslExternal?: boolean;
+  /**
+   * Operador de red, para quien lo sea en esta red: el nombre y, si el servidor la pide, la contraseña de /OPER.
+   * Cada servidor lo hace a su manera (solo certificado, certificado y contraseña, o solo contraseña), así que
+   * son datos de cada red. Salvo que `operAuto` sea false, se pide al conectar.
+   */
+  operName?: string;
+  operPassword?: string;
+  operAuto?: boolean;
   autojoin?: string[];
   allowInvalidCert?: boolean;
   autoconnect?: boolean;
   /** Comandos que se ejecutan al conectar (uno por línea), como el «Perform» de mIRC. */
   perform?: string[];
 }
+
+/**
+ * Un certificado de cliente guardado. La interfaz solo conoce esto; la clave privada no sale del proceso principal.
+ */
+export interface CertInfo {
+  /** Huella SHA-256 en hexadecimal y minúsculas: lo que se le da a quien administra el servidor. */
+  fp: string;
+  /** La otra huella que admiten algunos servidores: la de la clave pública (SPKI), en base64 (UnrealIRCd: `spkifp`). */
+  spki: string;
+  /** Nombre para reconocerlo en la lista (la red para la que se creó o el archivo del que vino). */
+  name: string;
+  /** Cuándo caduca y cuándo se guardó (ms). */
+  expires: number;
+  created: number;
+  /** «ECDSA P-256», «RSA 2048»… */
+  keyType: string;
+  /** Su clave está guardada, pero ahora no se puede abrir (se cifró con el almacén de claves de otro equipo o sesión): no se puede usar. */
+  locked?: boolean;
+}
+
+/** Lo que devuelve «Importar…»: el certificado guardado, o por qué no se ha podido. */
+export type CertImportResult =
+  | { cert: CertInfo }
+  | { canceled: true }
+  /** La clave va protegida con contraseña: se pide y se repite con `token`. `wrong`: la que se dio no era. */
+  | { needsPassphrase: true; wrong: boolean; token: string }
+  | { error: string };
+
+/** Lo que devuelve «Exportar…»: dónde se ha escrito el archivo. */
+export type CertExportResult = { path: string } | { canceled: true } | { error: string };
 
 export interface Settings {
   nick: string;
@@ -186,17 +228,23 @@ export type UiEvent =
   | { type: 'chanlist:open'; sid: string }
   | { type: 'chanlist:progress'; sid: string; count: number }
   | { type: 'chanlist:error'; sid: string; text: string }
+  /** La red no da la lista a quien acaba de llegar: se pedirá sola dentro de `seconds` (hay que llevar `need` conectado). */
+  | { type: 'chanlist:wait'; sid: string; seconds: number; need: number }
   | { type: 'chancentral:open'; sid: string; channel: string }
   | { type: 'chanmodes'; sid: string; channel: string; modes: Record<string, string> }
   | { type: 'modelist'; sid: string; channel: string; mode: string; entries: ModeListEntry[]; error?: string }
   | { type: 'lastban'; sid: string; channel: string; mask: string | null }
   | { type: 'scripts' }
+  | { type: 'certs'; certs: CertInfo[] }
+  | { type: 'networks'; networks: NetworkConfig[] }
   | { type: 'settings'; settings: Settings };
 
 export interface Snapshot {
   sessions: (SessionInfo & { buffers: { name: string; type: BufferType; topic: string; nicks: NickEntry[]; lastBan?: string }[] })[];
   settings: Settings;
   networks: NetworkConfig[];
+  /** Certificados de cliente guardados (sin sus claves). */
+  certs: CertInfo[];
   dccs: DccInfo[];
   /** Ventanas personalizadas creadas por scripts (/window @nombre). */
   windows: string[];

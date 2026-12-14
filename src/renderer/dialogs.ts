@@ -1,11 +1,11 @@
 /** Diálogos de la aplicación: conexión, ajustes (con su portada), scripts, transferencias, teclas de función, canales y registros. */
 import { COMMAND_HELP } from '../core/help';
 import { stripFormatting } from '../core/irc/formatting';
-import type { ChannelListEntry, DccInfo, NetworkConfig, ScriptInfo, Settings } from '../core/types';
+import type { CertExportResult, CertImportResult, CertInfo, ChannelListEntry, DccInfo, NetworkConfig, ScriptInfo, Settings } from '../core/types';
 import { $, el } from './dom';
 import { fmtSize } from './format';
 import { FKEY_BLOCKED, FKEY_MODS, FKEY_NUMBERS, FKEY_WARN, OPERATOR_TEMPLATE, cleanFkeys, fkeyLabel, fkeyWarnings } from './fkeys';
-import { ChanSort, ChanSortKey, nextSort, normalizeChannels, pushRecent, visibleChannels } from './logic';
+import { ChanSort, ChanSortKey, certLabel, certMeta, nextSort, normalizeChannels, pushRecent, visibleChannels } from './logic';
 import { MenuOptions, showMenu } from './menu';
 import { LOCAL, STATUS, dccs, getBuffer, send, sessions, st } from './state';
 
@@ -77,7 +77,146 @@ function fillConnect(n: Partial<NetworkConfig>): void {
   set('allowInvalidCert', n.allowInvalidCert ?? false);
   set('autoconnect', n.autoconnect ?? false);
   (f.elements.namedItem('perform') as HTMLTextAreaElement).value = (n.perform ?? []).join('\n');
+  set('saslExternal', n.saslExternal ?? false);
+  set('operName', n.operName ?? '');
+  set('operPassword', n.operPassword ?? '');
+  set('operAuto', n.operAuto ?? true);
+  certNote = null;
+  netCert = n.cert ?? '';
+  renderCerts(netCert);
+  // La sección solo se abre sola en las redes que la usan: en las demás no estorba.
+  $<HTMLDetailsElement>('connect-oper').open = !!(n.cert || n.operName);
 }
+
+// Certificado de la red (dentro de Conectar). Las claves viven en el proceso principal: aquí solo hay huellas y nombres.
+const certSelect = () => $<HTMLSelectElement>('connect-cert');
+const certPicked = (): CertInfo | undefined => st.certs.find((c) => c.fp === certSelect().value);
+const connectField = (name: string) => $<HTMLFormElement>('connect-form').elements.namedItem(name) as HTMLInputElement;
+
+/** Rellena la lista de certificados guardados y deja elegido `selected` (o «Ninguno»). */
+function renderCerts(selected: string): void {
+  const sel = certSelect();
+  sel.replaceChildren(new Option('Ninguno', ''), ...st.certs.map((c) => new Option(certLabel(c), c.fp)));
+  sel.value = st.certs.some((c) => c.fp === selected) ? selected : '';
+  renderCertInfo();
+}
+
+/** Aviso sobre el certificado elegido (recién creado, importado, guardado en un archivo…): dura mientras siga elegido. */
+let certNote: { fp: string; text: string } | null = null;
+/** El certificado que tenía la red al abrir el diálogo: al borrar otro desde aquí, se vuelve a él. */
+let netCert = '';
+
+function noteCert(fp: string, text: string): void {
+  certNote = { fp, text };
+  renderCertInfo();
+}
+
+/** Lo que se ve del certificado elegido: su huella, sus datos y qué se puede hacer con él. */
+function renderCertInfo(): void {
+  const c = certPicked();
+  if (certNote?.fp !== c?.fp) certNote = null;
+  $('cert-info').hidden = !c;
+  const ext = connectField('saslExternal');
+  const tls = connectField('tls').checked;
+  ext.disabled = !c || !!c.locked || !tls;
+  if (ext.disabled) ext.checked = false;
+  if (!c) return;
+  $('cert-fp').textContent = c.fp;
+  $<HTMLButtonElement>('cert-export').disabled = !!c.locked;
+  $('cert-meta').textContent = c.locked
+    ? 'Su clave se guardó cifrada en otro equipo o sesión y aquí no se puede abrir: no se puede usar. Impórtalo de nuevo o elimínalo.'
+    : !tls ? 'Solo se presenta en conexiones cifradas: activa «Conexión cifrada (TLS)».' : certMeta(c);
+  $('cert-note').textContent = certNote?.text ?? '';
+  $('cert-note').hidden = !certNote;
+}
+
+/** Llamado cuando cambia la lista de certificados guardados (otra ventana de diálogo abierta, borrado…). */
+export function certsChanged(): void {
+  if (dialog('dlg-connect').open) renderCerts(certSelect().value);
+}
+
+certSelect().addEventListener('change', () => renderCertInfo());
+connectField('tls').addEventListener('change', () => renderCertInfo());
+
+$('cert-create').addEventListener('click', async () => {
+  const name = connectField('name').value.trim() || connectField('host').value.trim() || 'Certificado';
+  const c = await window.onda.invoke<CertInfo>('cert:create', name);
+  st.certs = [...st.certs.filter((x) => x.fp !== c.fp), c];
+  renderCerts(c.fp);
+  noteCert(c.fp, 'Certificado creado. Copia la huella y dásela a quien administra la red; después pulsa Conectar para guardarlo en esta red.');
+  $('cert-copy').focus();
+});
+
+$('cert-import').addEventListener('click', async () => {
+  let r = await window.onda.invoke<CertImportResult>('cert:import');
+  // La clave puede venir protegida con contraseña: se pide (las veces que haga falta) y se repite.
+  while ('needsPassphrase' in r) {
+    const v = await askFields('Contraseña del certificado', [{ label: 'Contraseña', password: true, required: true, raw: true }], {
+      ok: 'Importar', hint: r.wrong ? 'Esa contraseña no abre la clave. Prueba otra vez.' : 'La clave de este certificado está protegida con contraseña.',
+    });
+    if (!v) return;
+    r = await window.onda.invoke<CertImportResult>('cert:import:pass', r.token, v[0]);
+  }
+  if ('canceled' in r) return;
+  if ('error' in r) {
+    await confirmAsk('No se ha podido importar', r.error, 'Entendido');
+    return;
+  }
+  st.certs = [...st.certs.filter((x) => x.fp !== r.cert.fp), r.cert];
+  renderCerts(r.cert.fp);
+  noteCert(r.cert.fp, 'Certificado importado. Pulsa Conectar para guardarlo en esta red.');
+});
+
+/** Copia un texto y lo confirma un momento en el propio botón. */
+async function copyFrom(button: HTMLElement, text: string): Promise<void> {
+  await window.onda.invoke('clipboard:write', text);
+  const label = button.textContent;
+  button.textContent = 'Copiada';
+  window.setTimeout(() => (button.textContent = label), 1500);
+}
+$('cert-copy').addEventListener('click', (e) => {
+  const c = certPicked();
+  if (c) void copyFrom(e.currentTarget as HTMLElement, c.fp);
+});
+$('cert-spki').addEventListener('click', (e) => {
+  const c = certPicked();
+  if (c) void copyFrom(e.currentTarget as HTMLElement, c.spki);
+});
+
+$('cert-export').addEventListener('click', async () => {
+  const c = certPicked();
+  if (!c) return;
+  // El archivo lleva la clave privada: quien lo tenga puede hacerse pasar por ti, así que se ofrece protegerlo.
+  let pass = '';
+  for (;;) {
+    const v = await askFields('Exportar el certificado', [
+      { label: 'Contraseña para proteger el archivo', password: true, raw: true },
+      { label: 'Repite la contraseña', password: true, raw: true },
+    ], { ok: 'Elegir dónde guardarlo…', hint: 'El archivo lleva tu clave privada. Con contraseña, quien lo encuentre no podrá usarlo; déjala en blanco solo si lo vas a guardar en un sitio seguro.' });
+    if (!v) return;
+    if (v[0] === v[1]) {
+      pass = v[0];
+      break;
+    }
+    if (!(await confirmAsk('Las contraseñas no coinciden', 'Escríbelas otra vez.', 'Repetir'))) return;
+  }
+  const r = await window.onda.invoke<CertExportResult>('cert:export', c.fp, pass);
+  if ('error' in r) await confirmAsk('No se ha podido exportar', r.error, 'Entendido');
+  else if ('path' in r) noteCert(c.fp, `Guardado en ${r.path}${pass ? '' : ' (sin contraseña: guárdalo en un sitio seguro)'}.`);
+});
+
+$('cert-remove').addEventListener('click', async () => {
+  const c = certPicked();
+  if (!c) return;
+  const used = st.networks.filter((n) => n.cert === c.fp).map((n) => n.name);
+  const where = used.length ? ` Lo ${used.length === 1 ? 'usa la red' : 'usan las redes'} ${used.join(', ')}, que se ${used.length === 1 ? 'quedará' : 'quedarán'} sin certificado.` : '';
+  if (!(await confirmAsk('Eliminar el certificado', `Se borrará «${c.name}» con su clave y no se podrá recuperar: donde tengan dada de alta su huella dejarán de reconocerte.${where}`, 'Eliminar'))) return;
+  await window.onda.invoke('cert:remove', c.fp);
+  st.certs = st.certs.filter((x) => x.fp !== c.fp);
+  st.networks = st.networks.map((n) => (n.cert === c.fp ? { ...n, cert: undefined, saslExternal: undefined } : n));
+  // Borrar otro certificado no debe dejar sin el suyo a la red que se está editando.
+  renderCerts(netCert === c.fp ? '' : netCert);
+});
 
 function renderSaved(): void {
   const box = $('saved-networks');
@@ -129,6 +268,12 @@ $('connect-form').addEventListener('submit', async () => {
     allowInvalidCert: f.has('allowInvalidCert'),
     autoconnect: f.has('autoconnect'),
     perform: String(f.get('perform') ?? '').split('\n').map((l) => l.trim()).filter(Boolean),
+    cert: str('cert') || undefined,
+    saslExternal: (!!str('cert') && f.has('saslExternal')) || undefined,
+    operName: str('operName') || undefined,
+    operPassword: (str('operName') && String(f.get('operPassword') ?? '')) || undefined,
+    // Solo se apunta cuando se desmarca: lo normal en una red con datos de operador es pedirlo al entrar.
+    operAuto: str('operName') && !f.has('operAuto') ? false : undefined,
   };
   if (f.has('save')) st.networks = [...st.networks.filter((n) => n.name !== cfg.name), cfg];
   await window.onda.invoke('connect', cfg, f.has('save'));
@@ -426,6 +571,8 @@ export let listSid = '';
 /** Canales recibidos hasta ahora por conexión, mientras llega la lista. */
 const listProgress = new Map<string, number>();
 const listErrors = new Map<string, string>();
+/** Redes que no dan la lista a quien acaba de llegar: cuánto hay que llevar conectado y cuándo se pedirá sola. */
+const listWaits = new Map<string, { need: number; at: number }>();
 
 export function chanListProgress(sid: string, count: number): void {
   listProgress.set(sid, count);
@@ -435,7 +582,23 @@ export function chanListProgress(sid: string, count: number): void {
 export function chanListError(sid: string, text: string): void {
   listErrors.set(sid, text);
   listProgress.delete(sid);
+  listWaits.delete(sid);
   if (listSid === sid) renderChanList();
+}
+
+let listTick: ReturnType<typeof setInterval> | undefined;
+
+export function chanListWait(sid: string, seconds: number, need: number): void {
+  listWaits.set(sid, { need, at: Date.now() + seconds * 1000 });
+  if (listSid === sid) renderChanList();
+  // La cuenta atrás, segundo a segundo, mientras haya alguna espera a la vista.
+  listTick ??= setInterval(() => {
+    for (const [k, w] of listWaits) if (Date.now() > w.at + 30000) listWaits.delete(k);
+    if (!listWaits.size) {
+      clearInterval(listTick);
+      listTick = undefined;
+    } else if (listWaits.has(listSid) && !chanLists.has(listSid) && dialog('dlg-list').open) renderChanList();
+  }, 1000);
 }
 
 /** Orden de la lista (por defecto, de más a menos usuarios) y canal seleccionado en ella. */
@@ -510,13 +673,18 @@ export function renderChanList(): void {
   if (!all) {
     const err = listErrors.get(listSid);
     const n = listProgress.get(listSid);
+    const wait = listWaits.get(listSid);
     if (err) {
       status.classList.add('error');
       status.textContent = `El servidor no ha dado la lista: ${err}. Espera un poco y pulsa «Actualizar».`;
+    } else if (wait && !n && wait.at > Date.now()) {
+      const left = Math.ceil((wait.at - Date.now()) / 1000);
+      status.textContent = `Esta red no da la lista de canales hasta llevar ${wait.need} s conectado. Onda la pedirá sola dentro de ${left} s; no hace falta que hagas nada.`;
     } else status.textContent = n ? `Recibiendo la lista… ${n.toLocaleString('es')} canales hasta ahora` : 'Pidiendo la lista al servidor…';
     return;
   }
   listProgress.delete(listSid);
+  listWaits.delete(listSid);
   const hits = visibleChannels(all, $<HTMLInputElement>('list-filter').value, chanSort, stripFormatting);
   const total = all.filter((c) => !/^&server$/i.test(c.name)).length;
   status.textContent = `${hits.length} de ${total} canales${hits.length > 500 ? ' (se muestran los 500 primeros)' : ''}. Doble clic o Intro para entrar.`;
@@ -596,6 +764,7 @@ export function openChanList(sid: string, loading: boolean): void {
     chanLists.delete(sid);
     listErrors.delete(sid);
     listProgress.delete(sid);
+    listWaits.delete(sid);
   }
   const dlg = dialog('dlg-list');
   if (!dlg.open) dlg.showModal();
@@ -606,6 +775,7 @@ function requestChanList(): void {
   chanLists.delete(listSid);
   listErrors.delete(listSid);
   listProgress.delete(listSid);
+  listWaits.delete(listSid);
   renderChanList();
   void window.onda.invoke('input', listSid, STATUS, '/list');
 }
@@ -678,6 +848,8 @@ export interface AskField {
   /** Campo obligatorio: con él vacío, Enter no acepta. */
   required?: boolean;
   password?: boolean;
+  /** El valor se devuelve tal cual, sin quitarle los espacios de alrededor (contraseñas de archivos). */
+  raw?: boolean;
 }
 
 /**
@@ -722,7 +894,7 @@ export function askFields(title: string, fields: AskField[], opts: { ok?: string
   inputs[0]?.focus();
   inputs[0]?.select();
   return new Promise((resolve) => {
-    dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok' ? inputs.map((i) => i.value.trim()) : null), { once: true });
+    dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok' ? inputs.map((i, n) => (fields[n]!.raw ? i.value : i.value.trim())) : null), { once: true });
   });
 }
 

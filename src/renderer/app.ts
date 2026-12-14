@@ -12,7 +12,7 @@ import { chanCentralEvent, openChanCentral, rememberTopic, topicHistory } from '
 import { openServicesEditor, profileFor, serviceBot, serviceCommand, serviceItems } from './services-ui';
 import { NickTarget, canModerate, nickMenuItems, nickMenuLabel, prefixName } from './nickmenu';
 import {
-  AskField, askFields, askJoin, chanListError, chanListProgress, chanLists, confirmAsk, dialog, editNetwork, listSid, loadScripts, msSinceDialogClose,
+  AskField, askFields, askJoin, certsChanged, chanListError, chanListProgress, chanListWait, chanLists, confirmAsk, dialog, editNetwork, listSid, loadScripts, msSinceDialogClose,
   openAbout, openAway, openChanList, openCommands, openDcc, openFkeys, openIgnore, openNotify, renderNotify, openLogs, openScripts, openSettings, openSteps, rememberChannel, renderChanList, renderDcc,
 } from './dialogs';
 import { COLOR_NAMES, HistoryCursor, countsAsUnread, formatCode, historyStep, inputIgnores, shouldComplete, withMention } from './logic';
@@ -1067,7 +1067,7 @@ async function nickMenu(x: number, y: number, who: string | string[], sid = st.a
     ignored: names.every(isIgnored),
     notify: isNotified(nick),
     away: !!s?.info.away,
-    ircop: /[oO]/.test(s?.info.umodes ?? ''),
+    ircop: isIrcop(s),
     askOp: askOp?.bot,
     services: chan && userBot && profileFor(sid).user.trim() && !isMe
       ? { bot: userBot, items: () => serviceItems(sid, 'user', { chan, nick }, (c) => runIn(sid, buffer, c)) }
@@ -1568,6 +1568,9 @@ function onUi(ev: UiEvent): void {
     case 'chanlist:error':
       chanListError(ev.sid, ev.text);
       break;
+    case 'chanlist:wait':
+      chanListWait(ev.sid, ev.seconds, ev.need);
+      break;
     case 'chancentral:open':
       openChanCentral(ev.sid, ev.channel);
       break;
@@ -1581,6 +1584,13 @@ function onUi(ev: UiEvent): void {
       break;
     case 'scripts':
       if ($<HTMLDialogElement>('dlg-scripts').open) void loadScripts(false);
+      break;
+    case 'certs':
+      st.certs = ev.certs;
+      certsChanged();
+      break;
+    case 'networks':
+      st.networks = ev.networks;
       break;
     case 'settings':
       st.settings = ev.settings;
@@ -2009,6 +2019,8 @@ function netTarget(): SessionState | undefined {
 }
 
 const netName = (s: SessionState) => s.info.network || s.info.name;
+/** ¿Tienes el estado de operador de red (+o) en esa conexión? */
+const isIrcop = (s?: SessionState): boolean => /[oO]/.test(s?.info.umodes ?? '');
 
 /** Desconectar siempre pide confirmación (con lo que se pierde: los canales abiertos). */
 async function disconnectNet(s: SessionState | undefined = netTarget()): Promise<void> {
@@ -2089,6 +2101,14 @@ const ACTIONS: Record<string, (arg?: string, e?: MouseEvent | KeyboardEvent) => 
   reconnect: () => {
     const s = netTarget();
     if (s) runIn(s.info.sid, STATUS, '/reconnect');
+  },
+  oper: () => {
+    const s = netTarget();
+    if (s) runIn(s.info.sid, STATUS, '/oper');
+  },
+  deoper: () => {
+    const s = netTarget();
+    if (s) runIn(s.info.sid, STATUS, `/raw MODE ${s.info.nick} -o`);
   },
   connectOther: () => editNetwork({ name: '', host: '', port: 6697, tls: true, nick: st.settings.nick }),
   nick: () => nickDialog(),
@@ -2211,6 +2231,7 @@ function barContext(): BarContext {
       name: netName(s),
       state: s.info.state === 'local' ? 'disconnected' : s.info.state,
       away: !!s.info.away,
+      oper: s.info.state === 'connected' && isIrcop(s) ? 'is' : st.networks.some((n) => n.name === s.info.name && n.operName) ? 'can' : undefined,
       account: s.info.state === 'connected' && profileFor(s.info.sid).server.trim() && accountBot
         ? { bot: accountBot, items: () => serviceItems(s.info.sid, 'server', {}, (c) => runIn(s.info.sid, STATUS, c)) }
         : undefined,
@@ -2654,6 +2675,7 @@ function renderStatus(): void {
   const lag = real && real.info.state === 'connected' && (real.info.lag ?? -1) >= 0 ? real.info.lag! : -1;
   $('sb-lag').textContent = lag >= 0 ? `Lag: ${lag.toFixed(lag < 10 ? 2 : 0)} s` : '';
   $('sb-away').hidden = !real?.info.away;
+  $('sb-oper').hidden = !(real && real.info.state === 'connected' && isIrcop(real));
   renderToolbar();
   $('sb-log').textContent = st.settings.logging ? 'Registro activado' : 'Registro desactivado';
   const note = $('sb-note');
@@ -2702,6 +2724,7 @@ async function start(): Promise<void> {
   if (snap.version) appVersion = snap.version;
   st.settings = snap.settings;
   st.networks = snap.networks;
+  st.certs = snap.certs ?? [];
   applySettings();
   const local = ensureSession({ sid: LOCAL, name: 'Onda', state: 'local', nick: st.settings.nick });
   const welcome = newBuffer(STATUS, 'status');
