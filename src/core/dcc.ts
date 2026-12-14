@@ -133,7 +133,13 @@ export class DccReceive extends EventEmitter {
           } catch (e) {
             this.emit('error', e);
           }
-        } else this.emit('error', err ?? new Error('transferencia incompleta (se podrá reanudar)'));
+        } else {
+          // Que el otro lado corte la conexión (en Windows llega como ECONNRESET) es una transferencia
+          // incompleta como cualquier otra: se avisa igual y no con el error del sistema.
+          const code = (err as NodeJS.ErrnoException | undefined)?.code;
+          const cut = !err || code === 'ECONNRESET' || code === 'ECONNABORTED' || code === 'EPIPE';
+          this.emit('error', cut ? new Error('transferencia incompleta (se podrá reanudar)') : err);
+        }
       });
       sock.destroy();
     };
