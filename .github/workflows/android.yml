@@ -28,12 +28,14 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v5
+      # Gradle se lanza con ci/gradle-con-reintentos.sh: si falla una descarga (Maven Central limita a ratos a los
+      # ejecutores de GitHub), se reintenta; un fallo de compilación o de una prueba sale tal cual.
       - name: Pruebas del motor IRC
-        run: ./gradlew :core:test
+        run: ci/gradle-con-reintentos.sh :core:test
       - name: Pruebas de la app (pantallas y recorrido completo)
-        run: ./gradlew :app:testDebugUnitTest
+        run: ci/gradle-con-reintentos.sh :app:testDebugUnitTest
       - name: APK de pruebas (optimizado)
-        run: ./gradlew :app:assembleBeta
+        run: ci/gradle-con-reintentos.sh :app:assembleBeta
       - name: Guardar el APK
         uses: actions/upload-artifact@v6
         with:
