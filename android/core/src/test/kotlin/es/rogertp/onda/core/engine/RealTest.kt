@@ -109,6 +109,21 @@ class RealTest {
         say("el servidor ve el certificado de la app: ${cert.fp.take(16)}…")
         var seen = console("rogelio", rogelio)
 
+        // «Mensajes del servidor» es para leerlo una persona: lo que el servidor dice para el programa (qué admite,
+        // con qué letras) no se enseña, y las cuentas de usuarios no llevan los números repetidos delante.
+        val told = rogelio.buffer(status).value!!.lines
+        assertTrue(texts(rogelio.buffer(status).value).toString(), told.none { it.text.contains("CHANTYPES=") || it.text.contains("PREFIX=(") })
+        assertTrue(texts(rogelio.buffer(status).value).toString(), told.none { Regex("^\\d+ \\d+ ").containsMatchIn(it.text) })
+        // Con «iniciar sesión con el certificado» puesto en una red sin cuentas no hay ningún error que dar: el
+        // certificado se presenta igual (arriba se ha visto) y se explica sin alarma ni aviso en pantalla.
+        if (told.any { it.text.startsWith("Esta red no ofrece iniciar sesión al conectar") }) {
+            assertTrue(texts(rogelio.buffer(status).value).toString(), told.none { it.kind == LineKind.ERROR })
+            assertTrue(events.toString(), events.none { it is EngineEvent.Message })
+            say("la red no tiene cuentas: se dice sin alarma, y no hay ningún error al entrar")
+        } else {
+            say("la red tiene cuentas; al entrar ha dicho: ${told.filter { it.kind == LineKind.ERROR }.map { it.text }}")
+        }
+
         // Ana, sin certificado.
         val ana = engine()
         ana.start()
@@ -174,10 +189,11 @@ class RealTest {
         assertTrue(whois.toString(), whois.found && whois.nick == her && whois.channels.any { it.endsWith(channel) })
         assertTrue("la ficha no dice que su conexión va cifrada", whois.secure)
 
-        // Lista de canales: hay redes que no la dan hasta llevar un rato conectado; entonces la app lo explica.
+        // Lista de canales: hay redes que no la dan hasta llevar un rato conectado; entonces la app espera lo que
+        // falte y la pide sola (y si ni así, lo explica).
         rogelio.requestList("real")
-        val list = rogelio.channelLists.await(40_000) { it["real"]?.let { l -> !l.loading && (l.at != 0L || l.error.isNotEmpty()) } == true }["real"]!!
-        if (list.error.isNotEmpty()) say("lista de canales: la red no la da todavía y la app dice «${list.error}»")
+        val list = rogelio.channelLists.await(120_000) { it["real"]?.let { l -> !l.loading && (l.at != 0L || l.error.isNotEmpty()) } == true }["real"]!!
+        if (list.error.isNotEmpty()) say("lista de canales: la red no la da y la app dice «${list.error}»")
         else {
             val entry = list.channels.first { it.name == channel }
             assertEquals(2, entry.users)

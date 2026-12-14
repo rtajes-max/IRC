@@ -45,7 +45,8 @@ class OperatorTest {
     private fun network(ircd: FakeIrcd, tls: Boolean = true) =
         NetworkConfig(id = "pruebas", name = "Pruebas", host = "127.0.0.1", port = ircd.port, tls = tls, allowInvalidCert = true)
 
-    private fun engine(secrets: SecretBox? = null): ChatEngine = ChatEngine(storage, retryDelays = longArrayOf(150, 300), secrets = secrets, operDelay = OPER_DELAY).also {
+    private fun engine(secrets: SecretBox? = null, silence: Long = ChatEngine.OPER_SILENCE): ChatEngine =
+        ChatEngine(storage, retryDelays = longArrayOf(150, 300), secrets = secrets, operDelay = OPER_DELAY, operSilence = silence).also {
         it.onError = { e -> errors.add(e) }
         engines.add(it)
     }
@@ -148,6 +149,53 @@ class OperatorTest {
         delay(OPER_DELAY * 4)
         assertTrue("No había que pedirlo: ${opers(ircd)}", opers(ircd).isEmpty())
         assertEquals(1, console(e) { it.contains(ChatEngine.OPER_GRANTED) }.count { it == ChatEngine.OPER_GRANTED })
+    }
+
+    @Test
+    fun `un rechazo que el servidor solo dice con un aviso tambien se cuenta y no se repite`() = test {
+        // UnrealIRCd no manda número de error si la clase de operador está mal puesta en el servidor o si exige otra
+        // conexión: solo un aviso. En RogerNet, además, en español: no se puede adivinar por el texto.
+        val ircd = ircd().also { it.unreal = true }
+        val e = engine(silence = 500)
+        val cert = e.certs.create("Operador")
+        ircd.opers["Rogelio"] = FakeIrcd.Oper(certfp = cert.fp)
+        ircd.operNotice = "*** ERROR: Hay una clase de operador (oper::operclass) que no existe en tu bloque oper."
+        connect(e, network(ircd).copy(cert = cert.fp, operName = "Rogelio"))
+
+        val text = console(e) { it.any { t -> t.startsWith(ChatEngine.OPER_DENIED) } }.first { it.startsWith(ChatEngine.OPER_DENIED) }
+        assertEquals(
+            "El servidor no te ha dado el estado de operador. Ha dicho: «ERROR: Hay una clase de operador (oper::operclass) que no existe en tu bloque oper». " +
+                "No se volverá a pedir al conectar hasta que cambies esos datos o escribas /oper.",
+            text,
+        )
+        assertEquals(LineKind.ERROR, e.buffer(STATUS).value!!.lines.first { it.text == text }.kind)
+        until("el aviso en pantalla") { events.contains(EngineEvent.Message("El servidor no te ha dado el estado de operador.")) }
+        assertFalse(e.networks.value.single().oper)
+        assertEquals(1, opers(ircd).size)
+
+        // Al reconectar no se le insiste al servidor.
+        ircd.session().close()
+        until("la reconexión") { ircd.accepted.get() == 2 }
+        e.networks.await { it.single().state == ConnState.CONNECTED }
+        ircd.session()
+        delay(OPER_DELAY * 4)
+        assertEquals(1, opers(ircd).size)
+
+        // Si el servidor no dice nada de nada, se cuenta eso y no se da por rechazado: puede ser solo un retraso.
+        events.clear()
+        ircd.operNotice = ""
+        e.send(STATUS, "/oper")
+        console(e) { it.contains("El servidor no ha contestado a tu petición de operador.") }
+        until("el aviso en pantalla") { events.contains(EngineEvent.Message("El servidor no ha contestado a tu petición de operador.")) }
+        assertEquals(2, opers(ircd).size)
+
+        // Y cuando el servidor ya lo da, vale como siempre.
+        ircd.operNotice = null
+        e.send(STATUS, "/oper")
+        e.networks.await { it.single().oper }
+        assertEquals(3, opers(ircd).size)
+        delay(700)
+        assertEquals(1, texts(e.buffer(STATUS).value).count { it.startsWith(ChatEngine.OPER_DENIED) })
     }
 
     @Test
@@ -371,15 +419,34 @@ class OperatorTest {
     @Test
     fun `dice cuando el servidor no admite entrar con certificado`() = test {
         val text = "Este servidor no admite iniciar sesión con certificado"
-        // Uno que solo admite contraseñas y otro que no tiene cuentas.
-        for (sasl in listOf("PLAIN", "")) {
-            val ircd = ircd(sasl = sasl)
+        // Uno que tiene cuentas, pero solo admite contraseñas: es un fallo de lo que se le ha pedido a la app.
+        run {
+            val ircd = ircd(sasl = "PLAIN")
             val e = engine()
             val cert = e.certs.create("Cuenta")
             connect(e, network(ircd).copy(cert = cert.fp, saslExternal = true))
             console(e) { it.contains("$text.") }
+            assertEquals(LineKind.ERROR, e.buffer(STATUS).value!!.lines.first { it.text == "$text." }.kind)
+            until("el aviso en pantalla") { events.contains(EngineEvent.Message("$text.")) }
             assertTrue(ircd.received.none { it.startsWith("AUTHENTICATE") })
             // El certificado se presenta igual: puede servir para otra cosa (ser operador).
+            assertEquals(cert.fp, ircd.session().certfp)
+            e.shutdown()
+            storage = MemoryStorage()
+            events.clear()
+        }
+        // Otro que no tiene cuentas (RogerNet, con UnrealIRCd y sin servicios): ahí el certificado es para otra cosa,
+        // y no es ningún error. Se cuenta sin alarma y sin aviso en pantalla cada vez que se entra.
+        run {
+            val ircd = ircd(sasl = "")
+            val e = engine()
+            val cert = e.certs.create("Cuenta")
+            connect(e, network(ircd).copy(cert = cert.fp, saslExternal = true))
+            val quiet = "Esta red no ofrece iniciar sesión al conectar: tu certificado se presenta igualmente, pero no hay cuenta en la que entrar con él."
+            console(e) { it.contains(quiet) }
+            assertTrue(e.buffer(STATUS).value!!.lines.none { it.kind == LineKind.ERROR })
+            assertTrue(events.toString(), events.none { it is EngineEvent.Message })
+            assertTrue(ircd.received.none { it.startsWith("AUTHENTICATE") })
             assertEquals(cert.fp, ircd.session().certfp)
             e.shutdown()
             storage = MemoryStorage()

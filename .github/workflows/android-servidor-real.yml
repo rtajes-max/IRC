@@ -3,12 +3,14 @@ name: Servidor real (Android)
 # mentira de las otras pruebas no puede decir. Dos personas de prueba entran en un canal de usar y tirar, se
 # escriben y salen; no se registran cuentas ni se pide el estado de operador.
 #
-# Se lanza a mano (Actions → «Servidor real (Android)» → «Run workflow») y sola cuando cambia la propia prueba.
-# No va con cada cambio: es el servidor de verdad, con gente dentro.
+# Se lanza a mano (Actions → «Servidor real (Android)» → «Run workflow») y sola cuando cambia el motor IRC de la
+# app o la propia prueba. No va con cada cambio de pantallas o de documentación: es el servidor de verdad, con
+# gente dentro.
 on:
   workflow_dispatch:
   push:
     paths:
+      - 'android/core/src/main/**'
       - 'android/core/src/test/kotlin/es/rogertp/onda/core/engine/RealTest.kt'
       - '.github/workflows/android-servidor-real.yml'
 permissions:

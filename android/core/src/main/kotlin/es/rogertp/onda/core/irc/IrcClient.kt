@@ -105,6 +105,9 @@ class IrcClient(
      */
     val externalUnsupported: Boolean get() = wantsExternal && !externalPlanned
 
+    /** El servidor ofrece iniciar sesión al conectar (SASL), sea de la forma que sea. Solo tiene sentido mirarlo una vez dentro. */
+    val saslOffered: Boolean get() = "sasl" in available
+
     /** El apodo pedido estaba ocupado al conectar y se ha entrado con otro. */
     var collided = false
         private set

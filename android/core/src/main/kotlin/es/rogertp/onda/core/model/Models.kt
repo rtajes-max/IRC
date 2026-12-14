@@ -231,6 +231,13 @@ data class ChannelListState(
     val error: String = "",
     /** Momento (ms) en que se recibió la lista completa; 0 si aún no hay. */
     val at: Long = 0,
+    /**
+     * La red no da la lista a quien acaba de llegar: momento (ms) en que la app la pedirá sola. 0 si no se está
+     * esperando por eso. Mientras se espera, [loading] sigue puesto.
+     */
+    val retryAt: Long = 0,
+    /** Los segundos que esa red exige llevar conectado. */
+    val need: Int = 0,
 )
 
 /** Lo que se sabe de una persona tras pedir su información (WHOIS). */

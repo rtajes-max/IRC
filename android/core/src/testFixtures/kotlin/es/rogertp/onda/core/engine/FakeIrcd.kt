@@ -50,6 +50,13 @@ class FakeIrcd(
     @Volatile
     var unreal = false
 
+    /**
+     * Si no es null, el servidor contesta a OPER solo con este aviso, sin número de error (como UnrealIRCd cuando
+     * la clase de operador está mal puesta o exige otra conexión). Vacío: no contesta nada.
+     */
+    @Volatile
+    var operNotice: String? = null
+
     /** Cuentas que se reconocen por certificado (SASL EXTERNAL): huella → cuenta. */
     val certAccounts = ConcurrentHashMap<String, String>()
 
@@ -76,6 +83,17 @@ class FakeIrcd(
     /** Canales de la lista de canales: nombre, gente, tema. */
     var channels = listOf(Triple("#general", 12, "Canal general"), Triple("#musica", 30, "[+nt] Música"), Triple("#vacio", 1, ""))
 
+    /**
+     * Segundos que hay que llevar conectado para que el servidor dé la lista de canales, como UnrealIRCd tal como
+     * viene: antes contesta 421 («orden desconocida») con el motivo. 0: la da siempre.
+     */
+    @Volatile
+    var listAfter = 0
+
+    /** Si no es null, el servidor se niega siempre a dar la lista con esta respuesta: número y resto («263 LIST :…»). */
+    @Volatile
+    var listRefusal: String? = null
+
     /** Si devuelve true, el servidor no hace nada más con esa línea. */
     @Volatile
     var intercept: (Session, String) -> Boolean = { _, _ -> false }
@@ -93,6 +111,8 @@ class FakeIrcd(
     private var msgSeq = 0
 
     inner class Session(private val socket: Socket) {
+        /** Cuándo se abrió la conexión. */
+        val since = System.currentTimeMillis()
         var nick = "*"
         var user = false
         var welcomed = false
@@ -209,7 +229,9 @@ class FakeIrcd(
                     val words = rest.split(' ').filter { it.isNotEmpty() }
                     val password = if (words.size > 1) trailing else ""
                     val known = opers[words.getOrElse(0) { "" }]
+                    val only = operNotice
                     when {
+                        only != null -> if (only.isNotEmpty()) send(":irc.prueba NOTICE $nick :$only")
                         oper -> if (unreal) send(":irc.prueba NOTICE $nick :*** You are already an IRC operator") else grantOper()
                         known == null -> num("491", ":No O-lines for your host")
                         (known.certfp != null && known.certfp != certfp) || (known.password != null && known.password != password) ->
@@ -283,9 +305,16 @@ class FakeIrcd(
                     }
                 }
                 "LIST" -> {
-                    num("321", "Channel :Users  Name")
-                    for ((name, users, topic) in channels) num("322", "$name $users :$topic")
-                    num("323", ":End of /LIST")
+                    val refusal = listRefusal
+                    val wait = listAfter
+                    if (refusal != null) num(refusal.substringBefore(' '), refusal.substringAfter(' '))
+                    else if (wait > 0 && System.currentTimeMillis() - since < wait * 1000L) {
+                        num("421", "LIST :You must be connected for at least $wait seconds before you can use this command")
+                    } else {
+                        num("321", "Channel :Users  Name")
+                        for ((name, users, topic) in channels) num("322", "$name $users :$topic")
+                        num("323", ":End of /LIST")
+                    }
                 }
                 "ISON" -> num("303", ":" + rest.removePrefix(":").split(' ').filter { n -> n.isNotEmpty() && (taken.any { it.equals(n, ignoreCase = true) } || sessions.any { it.nick.equals(n, ignoreCase = true) }) }.joinToString(" "))
                 "AWAY" -> if (rest.isEmpty()) num("305", ":You are no longer marked as being away") else num("306", ":You have been marked as being away")

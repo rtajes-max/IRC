@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
+import es.rogertp.onda.core.model.ChannelListState
 import es.rogertp.onda.core.model.ChatStyle
 import es.rogertp.onda.core.model.Settings
 import es.rogertp.onda.core.model.ThemeMode
@@ -112,6 +113,13 @@ class CapturasTest {
 
     @Test
     fun explorar() = captura("explorar") { HomeScreen(Muestras.inicio, NoHomeActions, HomeTab.EXPLORE, {}) }
+
+    @Test
+    fun explorarEspera() = captura("explorar-espera") {
+        // Una red que no da la lista a quien acaba de llegar (UnrealIRCd, tal como viene): se espera y se pide sola.
+        val espera = ChannelListState(loading = true, retryAt = System.currentTimeMillis() + 41_500, need = 60)
+        HomeScreen(Muestras.inicio.copy(lists = mapOf("rogernet" to espera)), NoHomeActions, HomeTab.EXPLORE, {})
+    }
 
     @Test
     fun yo() = captura("yo") { HomeScreen(Muestras.inicio, NoHomeActions, HomeTab.ME, {}) }

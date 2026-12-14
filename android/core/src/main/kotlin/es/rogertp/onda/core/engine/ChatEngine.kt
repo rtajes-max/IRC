@@ -125,6 +125,8 @@ class ChatEngine(
     private val secrets: SecretBox? = null,
     /** Espera tras entrar en una red antes de pedir el estado de operador (por si el servidor lo da él solo al ver el certificado). */
     private val operDelay: Long = OPER_DELAY,
+    /** Cuánto se espera la respuesta a un OPER antes de dar por hecho que no va a llegar. */
+    private val operSilence: Long = OPER_SILENCE,
 ) {
     private class User(var nick: String, var prefix: String = "", var away: Boolean = false, var host: String = "")
 
@@ -186,6 +188,12 @@ class ChatEngine(
         val ctcpTimes = ArrayDeque<Long>()
         var list: ArrayList<ChannelListEntry>? = null
         var listJob: Job? = null
+
+        /** La lista ya se ha vuelto a pedir una vez porque el servidor hacía esperar: no se insiste más. */
+        var listRetried = false
+
+        /** Cuándo se terminó de entrar en la red: hay servidores que no dejan hacer algunas cosas a quien acaba de llegar. */
+        var readyAt = 0L
         var whoisJob: Job? = null
 
         /** Apodo que se quiere y no se tiene (estaba ocupado): se coge en cuanto queda libre. Vacío si no hay ninguno pendiente. */
@@ -218,7 +226,10 @@ class ChatEngine(
     }
 
     /** Un OPER enviado: cuándo, si fue automático y con qué datos guardados (vacío si se escribieron a mano; véase [operKey]). */
-    private class OperAsk(val at: Long, val auto: Boolean, val key: String)
+    private class OperAsk(val at: Long, val auto: Boolean, val key: String) {
+        /** Lo que ha ido diciendo el servidor desde que se pidió, por si no contesta de otra forma. */
+        val said = ArrayList<String>()
+    }
 
     /** Un fallo interno que no debe tumbar el motor; la app lo puede registrar. */
     @Volatile
@@ -1205,7 +1216,7 @@ class ChatEngine(
         if (net.list != null) {
             net.list = null
             net.listJob?.cancel()
-            setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = false, error = "Se ha cortado la conexión."))
+            setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = false, retryAt = 0, need = 0, error = "Se ha cortado la conexión."))
         }
         for (b in net.buffers.values) {
             if (b.kind == BufferKind.CHANNEL) {
@@ -1273,6 +1284,7 @@ class ChatEngine(
 
         override fun onReady(client: IrcClient) {
             if (net.client !== client) return
+            net.readyAt = clock()
             readSupport(net, client)
             val entries = net.config.autojoin
             var i = 0
@@ -1350,6 +1362,11 @@ class ChatEngine(
             client.saslRejected.lastOrNull() == external ->
                 "El servidor no ha reconocido tu certificado para iniciar sesión. Para darlo de alta, inicia sesión con tu contraseña y escribe: $add"
             client.saslFailed -> "No se ha podido iniciar sesión con la cuenta «${net.config.saslAccount}». Revisa el nombre y la contraseña en los datos de la red."
+            // Una red sin cuentas (o sin entrar en ellas al conectar): no es que el certificado haya fallado.
+            client.externalUnsupported && !client.saslOffered -> {
+                bad = false
+                "Esta red no ofrece iniciar sesión al conectar: tu certificado se presenta igualmente, pero no hay cuenta en la que entrar con él."
+            }
             client.externalUnsupported -> "Este servidor no admite iniciar sesión con certificado."
             else -> return
         }
@@ -1367,8 +1384,30 @@ class ChatEngine(
      * rechazo y no volver a pedirlo en cada reconexión: cada intento fallido queda anotado en el servidor.
      */
     private fun sendOper(net: Net, client: IrcClient, name: String, password: String, auto: Boolean, stored: Boolean) {
-        net.operAsked = OperAsk(clock(), auto, if (stored) operKey(net.config) else "")
+        val ask = OperAsk(clock(), auto, if (stored) operKey(net.config) else "")
+        net.operAsked = ask
         client.send(Irc.format("OPER", if (password.isEmpty()) listOf(name) else listOf(name, password)))
+        // UnrealIRCd rechaza algunas peticiones solo con un aviso, sin número de error (la clase de operador está
+        // mal puesta en el servidor, la conexión no es segura…): si no llega otra respuesta, se cuenta lo que haya dicho.
+        scope.launch {
+            delay(operSilence)
+            if (net.operAsked !== ask || net.client !== client || !client.registered) return@launch
+            operSilent(net, ask)
+            flush()
+        }
+    }
+
+    /** Ha pasado el plazo sin que el servidor conteste a un OPER con un sí o con un error. */
+    private fun operSilent(net: Net, ask: OperAsk) {
+        net.operAsked = null
+        if (net.oper) return
+        val said = ask.said.firstOrNull().orEmpty().trimStart('*', ' ').trimEnd('.', ' ')
+        // Sin una palabra del servidor no se sabe si es un no o un retraso: eso no se recuerda como rechazo.
+        if (said.isNotEmpty() && ask.key.isNotEmpty() && ask.key != net.operGranted) net.operRejected = ask.key
+        val again = if (said.isNotEmpty() && ask.auto) " No se volverá a pedir al conectar hasta que cambies esos datos o escribas /oper." else ""
+        val text = if (said.isEmpty()) "El servidor no ha contestado a tu petición de operador." else "$OPER_DENIED. Ha dicho: «$said».$again"
+        add(here(net), LineKind.ERROR, text, store = false)
+        _events.tryEmit(EngineEvent.Message(if (said.isEmpty()) text else "$OPER_DENIED."))
     }
 
     /**
@@ -1595,22 +1634,79 @@ class ChatEngine(
         }
         if (net.list != null) return
         net.list = ArrayList()
-        setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = true, received = 0, error = ""))
+        net.listRetried = false
+        setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = true, received = 0, error = "", retryAt = 0, need = 0))
         c.send("LIST")
         net.listJob?.cancel()
-        net.listJob = scope.launch {
-            var seen = -1
-            while (net.list != null) {
-                delay(LIST_TIMEOUT)
-                val got = net.list?.size ?: break
-                if (got == seen) {
-                    net.list = null
-                    setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = false, error = "El servidor no ha enviado la lista de canales."))
-                    break
+        net.listJob = scope.launch { watchList(net) }
+    }
+
+    /** Si el servidor no contesta o deja la lista a medias, no se espera para siempre. */
+    private suspend fun watchList(net: Net) {
+        var seen = -1
+        while (net.list != null) {
+            delay(LIST_TIMEOUT)
+            val got = net.list?.size ?: break
+            if (got == seen) {
+                listFailed(net, "El servidor no ha enviado la lista de canales.")
+                break
+            }
+            seen = got
+        }
+    }
+
+    private fun listFailed(net: Net, why: String) {
+        net.list = null
+        setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = false, retryAt = 0, need = 0, error = why))
+    }
+
+    /**
+     * Lo que contesta un servidor que no quiere dar la lista de canales pedida. Devuelve true si no hay nada más
+     * que enseñar (ya se ha contado aquí con otras palabras).
+     */
+    private fun listReply(net: Net, client: IrcClient, msg: IrcMessage, time: Long): Boolean {
+        if (net.list == null) return false
+        when (msg.command) {
+            // UnrealIRCd, tal como viene, no da la lista a quien acaba de llegar («debes llevar conectado al menos
+            // 60 segundos…»), y lo dice como si no conociera la orden. Se espera lo que falte y se pide sola, una vez.
+            "421" -> {
+                if (!msg.param(1).equals("LIST", ignoreCase = true)) return false
+                val need = NUMBER.find(msg.last)?.value?.toIntOrNull() ?: 0
+                if (need !in 1..LIST_WAIT_MAX || net.listRetried) {
+                    net.listJob?.cancel()
+                    listFailed(net, "Esta red no deja pedir la lista de canales ahora. El servidor dice: ${msg.last}")
+                    return false
                 }
-                seen = got
+                net.listRetried = true
+                val here = ((clock() - net.readyAt) / 1000).coerceIn(0, need.toLong()).toInt()
+                val left = need - here + 1
+                setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(loading = true, received = 0, error = "", retryAt = clock() + left * 1000L, need = need))
+                console(net, "Esta red no da la lista de canales hasta llevar $need s conectado: se pedirá sola dentro de $left s.", time = time)
+                net.listJob?.cancel()
+                net.listJob = scope.launch {
+                    delay(left * 1000L)
+                    if (net.client !== client || !client.registered || net.list == null) return@launch
+                    setList(net, (_lists.value[net.id] ?: ChannelListState()).copy(retryAt = 0, need = 0))
+                    client.send("LIST")
+                    watchList(net)
+                }
+                return true
+            }
+            // «Usado hace poco, espera» (Libera y parecidos).
+            "263" -> if (msg.params.size <= 2 || msg.param(1).equals("LIST", ignoreCase = true)) {
+                net.listJob?.cancel()
+                listFailed(net, "La red pide esperar un poco antes de volver a pedir la lista de canales. Prueba dentro de un momento.")
+            }
+            "481" -> {
+                net.listJob?.cancel()
+                listFailed(net, "Esta red solo enseña la lista de canales a sus operadores.")
+            }
+            "416" -> {
+                net.listJob?.cancel()
+                listFailed(net, "La red no ha enviado la lista de canales: es demasiado larga para pedirla entera.")
             }
         }
+        return false
     }
 
     private fun setList(net: Net, state: ChannelListState) {
@@ -1714,6 +1810,8 @@ class ChatEngine(
         val fromServer = msg.host.isEmpty() && (from.isEmpty() || from.contains('.'))
         if (target.length > 1 && target[0] in net.prefix.chars && client.isChannel(target.substring(1))) target = target.substring(1)
         val toChannel = client.isChannel(target)
+        // Lo que diga el servidor mientras hay un OPER sin contestar puede ser la respuesta (véase sendOper).
+        if (notice && fromServer && !toChannel && !history) operAsked(net)?.said?.let { if (it.size < 4) it.add(Formatting.strip(text)) }
         if (!self && !fromServer && ignored(from, userhost)) return
 
         var kind = if (notice) LineKind.NOTICE else LineKind.MSG
@@ -2056,11 +2154,13 @@ class ChatEngine(
         val p = msg.params
         if (regainReply(net, msg)) return
         if (operReply(net, msg, time)) return
+        if (listReply(net, client, msg, time)) return
         when (msg.command) {
-            "005" -> {
-                readSupport(net, client)
-                console(net, p.drop(1).joinToString(" "), time = time)
-            }
+            // Qué programa es el servidor y qué admite: es para la app, no para leerlo (el 002 ya dice la versión).
+            "004" -> Unit
+            "005" -> readSupport(net, client)
+            // «1 2 :Usuarios locales actuales: 1, máximo: 2»: los números sueltos ya van dentro de la frase.
+            "265", "266" -> console(net, msg.last, time = time)
             // UnrealIRCd, al dar el estado de operador: qué avisos del servidor se van a recibir.
             "008" -> console(net, "Avisos del servidor que recibes como operador: ${msg.param(1)}", time = time)
             "221" -> {
@@ -2098,6 +2198,7 @@ class ChatEngine(
             "323" -> net.list?.let { list ->
                 net.list = null
                 net.listJob?.cancel()
+                net.listRetried = false
                 val sorted = list.sortedWith(compareByDescending<ChannelListEntry> { it.users }.thenBy { it.name.lowercase() })
                 setList(net, ChannelListState(loading = false, received = list.size, channels = if (sorted.size > MAX_LIST) sorted.subList(0, MAX_LIST).toList() else sorted, at = clock()))
             }
@@ -2377,6 +2478,10 @@ class ChatEngine(
         const val LINES_DELAY = 1_000L
         const val WHOIS_TIMEOUT = 10_000L
         const val LIST_TIMEOUT = 20_000L
+
+        /** Lo más que se espera (en segundos) a que un servidor deje pedir la lista de canales a quien acaba de llegar. */
+        const val LIST_WAIT_MAX = 600
+        private val NUMBER = Regex("\\d+")
         const val NUDGE_GRACE = 8_000L
         const val LOST_GRACE = 4_000L
         const val WAITING_NETWORK = "Esperando a que vuelva la conexión a internet."
@@ -2386,6 +2491,9 @@ class ChatEngine(
 
         /** Margen para atribuir una respuesta del servidor al último OPER enviado. */
         const val OPER_REPLY_WINDOW = 30_000L
+
+        /** Lo que se espera esa respuesta. UnrealIRCd contesta al momento, pero retrasa a quien acaba de fallar otro. */
+        const val OPER_SILENCE = 15_000L
         const val OPER_GRANTED = "Ya eres operador de esta red."
         const val OPER_GONE = "Ya no eres operador de esta red."
         const val OPER_DENIED = "El servidor no te ha dado el estado de operador"

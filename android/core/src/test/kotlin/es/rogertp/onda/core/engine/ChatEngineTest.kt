@@ -8,6 +8,7 @@ import es.rogertp.onda.core.model.ConnState
 import es.rogertp.onda.core.model.LineKind
 import es.rogertp.onda.core.model.NetworkConfig
 import es.rogertp.onda.core.model.Settings
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -624,6 +625,83 @@ class ChatEngineTest {
         val unreadLine = state.lines.first { it.text.startsWith("sin leer") }
         assertTrue(state.readMarker < unreadLine.id)
         assertTrue(state.readMarker >= state.lines.first().id)
+    }
+
+    @Test
+    fun `si la red no da la lista a quien acaba de llegar se espera y se pide sola`() = test {
+        // UnrealIRCd, tal como viene: la lista solo se da a quien lleva un rato conectado.
+        ircd.listAfter = 2
+        val e = connected()
+        e.requestList("pruebas")
+        val waiting = e.channelLists.await { (it["pruebas"]?.retryAt ?: 0L) != 0L }["pruebas"]!!
+        assertTrue(waiting.loading)
+        assertEquals("", waiting.error)
+        assertEquals(2, waiting.need)
+        assertTrue("faltan ${waiting.retryAt - System.currentTimeMillis()} ms", waiting.retryAt - System.currentTimeMillis() in 1..3000)
+        // Se cuenta con palabras propias; lo que dice el servidor («orden desconocida») no se enseña tal cual.
+        val console = e.buffer(STATUS).await { st -> texts(st).any { it.contains("no da la lista de canales hasta llevar 2 s conectado") } }
+        assertTrue(texts(console).toString(), texts(console).none { it.contains("You must be connected") })
+        assertTrue(texts(e.buffer(GENERAL).value).none { it.contains("You must be connected") })
+        // Pedirla otra vez mientras tanto no cambia nada: no se le insiste al servidor.
+        e.requestList("pruebas")
+        val list = e.channelLists.await(8000) { it["pruebas"]?.at != 0L && it["pruebas"]?.loading == false }["pruebas"]!!
+        assertEquals(listOf("#musica", "#general", "#vacio"), list.channels.map { it.name })
+        assertEquals(0L, list.retryAt)
+        assertEquals("", list.error)
+        assertEquals(2, ircd.received.count { it == "LIST" })
+    }
+
+    @Test
+    fun `una lista de canales rechazada se explica y no se insiste`() = test {
+        val e = connected()
+        // El servidor sigue negándose después de esperar: se pide dos veces y ahí queda, con lo que dice.
+        ircd.listRefusal = "421 LIST :You must be connected for at least 1 seconds before you can use this command"
+        e.requestList("pruebas")
+        var failed = e.channelLists.await(8000) { it["pruebas"]?.error?.isNotEmpty() == true }["pruebas"]!!
+        assertFalse(failed.loading)
+        assertEquals(0L, failed.retryAt)
+        assertEquals("Esta red no deja pedir la lista de canales ahora. El servidor dice: You must be connected for at least 1 seconds before you can use this command", failed.error)
+        assertEquals(2, ircd.received.count { it == "LIST" })
+
+        // «Usado hace poco»: no hay que esperar al plazo para saberlo.
+        ircd.received.clear()
+        ircd.listRefusal = "263 LIST :This command could not be completed because it has been used recently, and is rate-limited"
+        e.requestList("pruebas")
+        failed = e.channelLists.await(3000) { it["pruebas"]?.error?.startsWith("La red pide esperar") == true }["pruebas"]!!
+        assertFalse(failed.loading)
+        assertEquals(1, ircd.received.count { it == "LIST" })
+
+        // La orden está desactivada en esa red: no habla de esperar, así que no se espera.
+        ircd.received.clear()
+        ircd.listRefusal = "421 LIST :This command is disabled by the network administrator"
+        e.requestList("pruebas")
+        failed = e.channelLists.await(3000) { it["pruebas"]?.error?.endsWith("disabled by the network administrator") == true }["pruebas"]!!
+        assertEquals(0L, failed.retryAt)
+        delay(300)
+        assertEquals(1, ircd.received.count { it == "LIST" })
+
+        // Y cuando el servidor vuelve a darla, llega como siempre.
+        ircd.listRefusal = null
+        e.requestList("pruebas")
+        val list = e.channelLists.await { it["pruebas"]?.at != 0L && it["pruebas"]?.loading == false && it["pruebas"]?.error == "" }["pruebas"]!!
+        assertEquals(3, list.channels.size)
+    }
+
+    @Test
+    fun `la consola no ensena lo que el servidor dice para la app`() = test {
+        ircd.intercept = { session, line ->
+            if (line.startsWith("USER ")) {
+                session.num("265", "1 2 :Usuarios locales actuales: 1, máximo: 2")
+                session.num("266", "1 2 :Usuarios globales actuales: 1, máximo: 2")
+            }
+            false
+        }
+        val e = connected()
+        val console = texts(e.buffer(STATUS).await { st -> texts(st).any { it.startsWith("Usuarios globales") } })
+        assertTrue(console.toString(), console.contains("Usuarios locales actuales: 1, máximo: 2"))
+        assertTrue(console.toString(), console.none { it.contains("PREFIX=") || it.contains("biklmnopstv") || it.startsWith("1 2") })
+        // Lo que dicen esas líneas sí se aprovecha: los rangos de la red son los que anuncia.
+        assertTrue(e.buffer(GENERAL).value!!.users.any { it.prefix.isNotEmpty() })
     }
 
     @Test

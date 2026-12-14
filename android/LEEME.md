@@ -28,10 +28,14 @@ vale un certificado lo decide quien administra el servidor, y cada programa de s
   si la clave lleva contraseña, la pide), exportarlo para llevarlo a otro aparato y eliminarlo. Vale el mismo
   certificado en el móvil y en la versión de escritorio. Solo se presenta en conexiones cifradas.
 - **Tu cuenta, sin contraseña** («Iniciar sesión en mi cuenta con el certificado»): si la red aún no lo conoce y
-  hay una contraseña guardada, se entra con ella y la ficha de la red ofrece «Dar de alta mi certificado».
+  hay una contraseña guardada, se entra con ella y la ficha de la red ofrece «Dar de alta mi certificado». En una
+  red sin cuentas (RogerNet no las tiene) no hay sesión que iniciar: Onda lo dice sin alarma y el certificado se
+  presenta igual.
 - **Operador de red**: con tu nombre de operador guardado (y la contraseña, solo si la red la pide además), Onda
   pide el estado al conectar. La ficha de la red dice «operador de red» y deja pedirlo o dejarlo; `/oper`
-  también vale.
+  también vale. Si el servidor dice que no, Onda lo explica una vez y no lo repite en cada reconexión; también
+  cuando UnrealIRCd lo dice solo con un aviso, sin código de error (por ejemplo, si la clase de operador está mal
+  puesta en el servidor): entonces lo cuenta con las palabras del servidor.
 
 Las claves de los certificados y las contraseñas de las redes se guardan cifradas con el almacén de claves de
 Android cuando está disponible, en el espacio privado de la app.

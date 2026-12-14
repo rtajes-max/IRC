@@ -291,6 +291,7 @@
     <string name="lista_error">No se ha podido pedir la lista</string>
     <string name="reintentar">Reintentar</string>
     <string name="pidiendo_canales">Pidiendo la lista de canales…</string>
+    <string name="lista_espera">Esta red no da la lista de canales hasta llevar %1$d s conectado. Onda la pedirá sola dentro de %2$d s; no hace falta que hagas nada.</string>
     <plurals name="recibiendo_canales">
         <item quantity="one">Recibiendo canales… %1$d</item>
         <item quantity="other">Recibiendo canales… %1$d</item>

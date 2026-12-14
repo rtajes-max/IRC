@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -42,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import es.rogertp.onda.R
@@ -54,6 +56,7 @@ import es.rogertp.onda.core.model.ConnState
 import es.rogertp.onda.ui.components.ChannelAvatar
 import es.rogertp.onda.ui.components.EmptyState
 import es.rogertp.onda.ui.components.SearchField
+import kotlinx.coroutines.delay
 
 private const val MAX_SHOWN = 300
 
@@ -116,13 +119,24 @@ fun ExploreTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
                 list.error.isNotEmpty() -> EmptyState(stringResource(R.string.lista_error), list.error, Modifier.align(Alignment.Center)) {
                     Button(onClick = { actions.requestList(network.id) }) { Text(stringResource(R.string.reintentar)) }
                 }
-                list.loading && list.channels.isEmpty() -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                list.loading && list.channels.isEmpty() -> Column(
+                    Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // Hay redes que no dan la lista a quien acaba de llegar: se dice cuánto falta y se pide sola.
+                    val left = secondsUntil(list.retryAt)
                     CircularProgressIndicator()
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        if (list.received > 0) pluralStringResource(R.plurals.recibiendo_canales, list.received, list.received) else stringResource(R.string.pidiendo_canales),
+                        when {
+                            left > 0 -> stringResource(R.string.lista_espera, list.need, left)
+                            list.received > 0 -> pluralStringResource(R.plurals.recibiendo_canales, list.received, list.received)
+                            else -> stringResource(R.string.pidiendo_canales)
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("list-status"),
                     )
                 }
                 results.isEmpty() -> EmptyState(
@@ -155,6 +169,21 @@ fun ExploreTab(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
         }
     }
 }
+
+/** Los segundos que faltan para un momento dado (ms), contados de uno en uno; 0 si ya ha pasado o no hay ninguno. */
+@Composable
+private fun secondsUntil(at: Long): Int {
+    val left by produceState(secondsLeft(at), at) {
+        while (true) {
+            value = secondsLeft(at)
+            if (value <= 0) break
+            delay(1000)
+        }
+    }
+    return left
+}
+
+private fun secondsLeft(at: Long): Int = if (at <= 0) 0 else ((at - System.currentTimeMillis() + 999) / 1000).coerceIn(0, 3600).toInt()
 
 @Composable
 private fun ChannelRow(entry: ChannelListEntry, joined: Boolean, onClick: () -> Unit) {
