@@ -119,6 +119,12 @@ export const OPER_DELAY = 1000;
 const LIST_WAIT_MAX = 600;
 /** Lo que se espera la respuesta a un /OPER. UnrealIRCd contesta al momento, pero retrasa a quien acaba de fallar otro. */
 const OPER_SILENCE = 15000;
+/**
+ * Lo que el servidor envía para el programa y no para quien lo usa: sus letras de modos y sus límites (004 y 005,
+ * que Onda aprovecha sin enseñarlos) y quién hay en un canal (353 y 366, que van a la lista de personas). Los
+ * guiones los siguen recibiendo (`on RAW`).
+ */
+const FOR_THE_PROGRAM = new Set(['004', '005', '353', '366']);
 /** Margen para atribuir una respuesta del servidor al último /OPER enviado. */
 const OPER_REPLY_WINDOW = 30000;
 
@@ -1183,7 +1189,7 @@ export class AppCore extends EventEmitter implements MslHost {
         const target = view.where === 'active' ? here : view.where === 'channel' && view.channel && s.buffers.has(ircLower(view.channel)) ? view.channel
           : view.kind === 'error' ? here : STATUS;
         this.line(sid, s.buffers.get(ircLower(target))?.name ?? STATUS, view.kind ?? 'server', view.text);
-      } else if (!r.haltdef && !['353', '366'].includes(msg.command)) {
+      } else if (!r.haltdef && !FOR_THE_PROGRAM.has(msg.command)) {
         const isError = /^[45]\d\d$/.test(msg.command);
         const target = isError && this.active.sid === sid ? this.active.buffer : STATUS;
         this.line(sid, s.buffers.has(ircLower(target)) ? target : STATUS, isError ? 'error' : 'server', text);

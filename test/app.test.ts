@@ -554,6 +554,58 @@ describe('ausencia, lag y protección contra inundaciones', () => {
   }, 20000);
 });
 
+describe('ventana de estado al entrar', () => {
+  it('no enseña lo que el servidor dice para el programa (004 y 005), que los guiones sí reciben', async () => {
+    const net = await import('node:net');
+    // Lo que dice RogerNet (UnrealIRCd, en español) al entrar.
+    const welcome = [
+      ':srv 001 yo :Bienvenido a la red IRC RogerNet yo!u@h',
+      ':srv 002 yo :Tu servidor es srv, con la versión UnrealIRCd-6.2.8',
+      ':srv 004 yo srv UnrealIRCd-6.2.8 diopqrstwxzBDGHIRSTWZ beIcdfiklmnoprstvzCDFGHKLMNOPQRSTVZ',
+      ':srv 005 yo AWAYLEN=307 CHANTYPES=# NETWORK=RogerNet PREFIX=(ov)@+ :son las opciones admitidas por este servidor',
+      ':srv 396 yo 391F67A8.IP :es ahora tu host visible',
+      ':srv 251 yo :Hay 1 usuarios y 0 invisibles en 1 servidores',
+      ':srv 265 yo 1 1 :Usuarios locales actuales: 1, máximo: 1',
+      ':srv 266 yo 1 1 :Usuarios globales actuales: 1, máximo: 1',
+      ':srv 221 yo +iwxz',
+      ':srv 376 yo :Fin del comando /MOTD.',
+    ];
+    const srv = net.createServer((x) => {
+      x.setEncoding('utf8');
+      x.on('error', () => undefined);
+      x.on('data', (d: string) => {
+        if (d.includes('USER ')) x.write(welcome.join('\r\n') + '\r\n');
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as import('node:net').AddressInfo).port;
+    const app = new AppCore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'onda-estado-')) });
+    app.saveScript('raw', 'raw 005:*:{ echo -s guion: el 005 trae $2 }');
+    const ev: UiEvent[] = [];
+    app.on('ui', (e: UiEvent) => ev.push(e));
+    const sid = app.connect({ name: 'L', host: '127.0.0.1', port, tls: false, nick: 'yo' });
+    const status = () => ev.flatMap((e) => (e.type === 'line' && e.sid === sid && e.buffer === STATUS ? [e.line.text] : []));
+    await waitFor(() => status().includes('Fin del comando /MOTD.'), 'bienvenida');
+    expect(status()).toEqual([
+      `Conectando a 127.0.0.1:${port}…`,
+      'Bienvenido a la red IRC RogerNet yo!u@h',
+      'Tu servidor es srv, con la versión UnrealIRCd-6.2.8',
+      'guion: el 005 trae AWAYLEN=307',
+      '391F67A8.IP es ahora tu host visible',
+      'Hay 1 usuarios y 0 invisibles en 1 servidores',
+      'Usuarios locales actuales: 1, máximo: 1',
+      'Usuarios globales actuales: 1, máximo: 1',
+      'Tus modos de usuario: +iwxz',
+      'Fin del comando /MOTD.',
+    ]);
+    // Lo que no se enseña se aprovecha igual: el nombre de la red y sus rangos salen del 005.
+    const last = [...ev].reverse().find((e) => e.type === 'session' && e.sid === sid);
+    expect(last).toMatchObject({ network: 'RogerNet', state: 'connected' });
+    app.shutdown();
+    srv.close();
+  });
+});
+
 describe('WHOIS y lista de canales', () => {
   it('el WHOIS sale en la ventana activa y /list abre la lista aunque falte el 321', async () => {
     const net = await import('node:net');

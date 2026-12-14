@@ -61,10 +61,13 @@ npm run smoke    # prueba de humo contra irc.rogertp.es (dos personas de prueba 
 ```
 
 `npm run smoke -- servidor [puerto] [--plain] [--nick N] [--channel #c] [--traza]` prueba otro servidor; con `--account cuenta` y la
-variable de entorno `ONDA_SMOKE_PASSWORD` comprueba también la autenticación SASL. La prueba usa el mismo núcleo que la
-aplicación: presenta un certificado de cliente recién creado y comprueba que el servidor ve la misma huella que enseña Onda;
-no registra cuentas ni pide el estado de operador. En GitHub es el flujo «Servidor real» (Actions → «Servidor real» →
-«Run workflow»), que sale contra `irc.rogertp.es` desde las máquinas de GitHub.
+variable de entorno `ONDA_SMOKE_PASSWORD` comprueba también la autenticación SASL. La primera persona es el cliente IRC
+a secas, para ver qué dice el servidor; la segunda es la aplicación entera sin su ventana, para ver lo que vería quien la
+usa: que no enseña errores al entrar, lo que se dijo en el canal antes de llegar, los privados, la lista de canales y la
+ficha de una persona. Cada una presenta un certificado de cliente recién creado y se comprueba que el servidor ve la
+misma huella que enseña Onda; no se registran cuentas ni se pide el estado de operador. En GitHub es el flujo «Servidor
+real», que sale contra `irc.rogertp.es` desde las máquinas de GitHub: se lanza a mano (Actions → «Servidor real» → «Run
+workflow») y solo cuando cambia el núcleo de la aplicación o la propia prueba.
 
 Los instaladores de Windows (`.exe`), macOS (`.dmg`) y Linux (`.AppImage`) los genera el flujo «Instaladores» de GitHub Actions:
 al publicar una etiqueta `v*` se adjuntan a la versión, y también se puede lanzar a mano. No están firmados, así que

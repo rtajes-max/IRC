@@ -6,15 +6,25 @@
  *   ONDA_SMOKE_PASSWORD=… npm run smoke -- --account cuenta      (SASL; la contraseña solo por variable de entorno)
  *
  * Entran dos personas de prueba en un canal de pruebas (por defecto #onda-prueba, no en #general), se escriben por
- * el canal y por privado, y salen. Con TLS, la primera presenta un certificado de cliente recién creado: se comprueba
- * que el servidor ve la misma huella que enseña Onda y que un certificado que la red no conoce no impide entrar.
+ * el canal y por privado, y salen. La primera es el cliente IRC a secas, para ver qué dice el servidor. La segunda es
+ * la aplicación entera sin su ventana (el núcleo que hay detrás, con sus ventanas de estado, de canal y de privado),
+ * para ver lo que vería quien la usa: que no enseña errores al entrar, el historial al llegar a un canal, la lista
+ * de canales y la ficha de una persona. Con TLS, cada una presenta un certificado de cliente recién creado: se
+ * comprueba que el servidor ve la misma huella que enseña Onda y que un certificado que la red no conoce no impide
+ * entrar.
  *
  * No registra cuentas ni pide el estado de operador, y solo abre dos conexiones: los servidores limitan cuántas
  * admiten seguidas desde un mismo sitio (UnrealIRCd, tres por minuto). `--traza` enseña además lo que el servidor
- * dice mientras se entra; `--sin-verificar` acepta el certificado de un servidor de pruebas montado en local.
+ * dice mientras se entra y lo que la aplicación pone en su ventana de estado; `--sin-verificar` acepta el
+ * certificado de un servidor de pruebas montado en local.
  */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { AppCore } from '../src/core/app';
 import { certDetails, cleanFingerprint, generateIdentity } from '../src/core/certs';
 import { IrcClient, MessageEvent, SaslMech } from '../src/core/irc/client';
+import { Line, STATUS, UiEvent } from '../src/core/types';
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -117,6 +127,49 @@ function person(who: string, useCert: boolean): Person {
   return p;
 }
 
+/** La aplicación entera, sin su ventana: lo que pondría en cada una de las suyas. */
+interface App {
+  core: AppCore;
+  sid: string;
+  dir: string;
+  events: UiEvent[];
+  /** Huella del certificado que presenta («» sin cifrado). */
+  fingerprint: string;
+  /** Lo que enseña una ventana (la de estado, un canal o un privado), en orden. */
+  shown: (buffer: string) => Line[];
+  state: () => string;
+  /** La conexión se ha caído alguna vez (la aplicación, por su cuenta, volvería a intentarlo). */
+  dropped: () => boolean;
+  nick: () => string;
+}
+
+type Ev<T extends UiEvent['type']> = Extract<UiEvent, { type: T }>;
+
+/**
+ * Arranca la aplicación en una carpeta de usar y tirar y la conecta como lo haría quien la usa: una red nueva con
+ * su certificado e «Iniciar sesión en mi cuenta con el certificado», que es como se entra en una red donde el
+ * certificado sirve para algo.
+ */
+function application(who: string): App {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'onda-humo-'));
+  const core = new AppCore({ dataDir: dir });
+  const events: UiEvent[] = [];
+  core.on('ui', (ev: UiEvent) => events.push(ev));
+  const cert = plain ? undefined : core.createCert('Prueba de humo');
+  const sid = core.connect({
+    name: 'Prueba de humo', host, port, tls: !plain, allowInvalidCert: unverified, nick: who, username: 'onda', realname: 'Prueba de humo de Onda IRC',
+    autojoin: [], cert: cert?.fp, saslExternal: !!cert,
+  });
+  const session = () => [...events].reverse().find((e): e is Ev<'session'> => e.type === 'session' && e.sid === sid);
+  return {
+    core, sid, dir, events, fingerprint: cert?.fp ?? '',
+    shown: (buffer) => events.filter((e): e is Ev<'line'> => e.type === 'line' && e.sid === sid && same(e.buffer, buffer)).map((e) => e.line),
+    state: () => session()?.state ?? 'connecting',
+    dropped: () => events.some((e) => e.type === 'session' && e.sid === sid && e.state === 'disconnected'),
+    nick: () => session()?.nick ?? who,
+  };
+}
+
 /** Lo último que ha dicho el servidor, para entender un fallo. */
 function lately(p: Person, n = 8): string {
   const last = p.lines.filter((l) => l.startsWith('<<') && !/ (372|375|376|PING) /.test(l)).slice(-n);
@@ -150,6 +203,7 @@ async function ask(p: Person, line: string, ends: (r: Reply) => boolean, ms = 15
 }
 
 const last = (r: Reply) => r.params[r.params.length - 1] ?? '';
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 async function main(): Promise<void> {
@@ -218,49 +272,153 @@ async function main(): Promise<void> {
     bad(`Entrada en ${channel}`, 'el servidor no lo ha confirmado' + lately(a));
   }
 
+  /** Lo primero que se dice en el canal, y si el servidor lo guarda para quien llegue después. */
+  let first = '';
+  let stored = false;
   if (c.channel(channel)) {
+    // En UnrealIRCd el historial es cosa de cada canal (+H líneas:minutos) y viene apagado. Quien estrena un canal
+    // manda en él, así que se enciende aquí: es lo que deja comprobar que quien llega después ve lo anterior.
+    const me = [...c.channel(channel)!.users.values()].find((u) => same(u.nick, c.nick));
+    const perChannel = (c.isupport.CHANMODES ?? '').split(',').slice(0, 3).join('').includes('H');
+    if (perChannel && me?.prefix.includes('@') && !c.channel(channel)!.modes.has('H')) {
+      c.send(`MODE ${channel} +H 20:60`);
+      if (await waitFor(() => !!c.channel(channel)?.modes.has('H'), 8000)) ok('Historial del canal activado', `+H ${c.channel(channel)!.modes.get('H')}`);
+      else info('El servidor no ha dejado activar el historial del canal (+H)' + lately(a, 3));
+    }
+
     const text = `prueba de humo ${Date.now()} áéíñ 🚀`;
     c.say(channel, text);
     if (await waitFor(() => a.messages.some((m) => m.self && m.text === text), 10000)) {
       const echo = a.messages.find((m) => m.self && m.text === text)!;
+      first = text;
       ok('Envío de mensaje', c.caps.has('echo-message') ? `eco del servidor recibido${echo.tags.msgid ? ' con msgid' : ''}` : 'eco local');
     } else bad('Envío de mensaje', 'no llegó el eco' + lately(a));
 
     if (c.caps.has('draft/chathistory') || c.caps.has('chathistory')) {
       const before = a.messages.length;
       c.requestHistory(channel, 10);
-      if (await waitFor(() => a.messages.slice(before).some((m) => m.history), 8000)) ok('Historial del servidor (chathistory)');
-      else info('chathistory no devolvió mensajes (normal en un canal sin historial activado)');
+      if (await waitFor(() => a.messages.slice(before).some((m) => m.history), 8000)) {
+        stored = a.messages.slice(before).some((m) => m.history && m.text === first);
+        ok('Historial del servidor (chathistory)');
+      } else info('chathistory no devolvió mensajes (normal en un canal sin historial activado)');
     }
   }
 
-  // ------------------------------------------------------------ la segunda persona
-  title('Dos personas');
-  const b = person(`${nick}b`.slice(0, Number(c.isupport.NICKLEN) || 30), false);
-  const d = b.c;
-  if (await enter(b, 'Segunda persona')) {
+  // ------------------------------------------------------------ la segunda persona: la aplicación entera
+  title('La aplicación entera, como segunda persona');
+  const b = application(`${nick}b`.slice(0, Number(c.isupport.NICKLEN) || 30));
+  const status = () => b.shown(STATUS);
+  const errors = (lines: Line[]) => lines.filter((l) => l.kind === 'error');
+  const texts = (lines: Line[]) => '\n      ' + lines.map((l) => `[${l.kind}] ${visible(l)}`).join('\n      ');
+  /** Lo que la aplicación enseña, salvo lo que haya escrito alguien que no es de la prueba. */
+  const visible = (l: Line) => (l.nick && !l.nick.includes('.') && !same(l.nick, c.nick) && !same(l.nick, b.nick()) ? '(algo de otra persona: no se enseña aquí)' : l.text);
+  // Si la conexión se cae, la aplicación vuelve a intentarlo sola: aquí no se la deja, que el servidor es de verdad.
+  await waitFor(() => b.state() === 'connected' || b.dropped(), 45000);
+  const inside = b.state() === 'connected' && !b.dropped();
+  if (!inside) {
+    bad('La aplicación entra en el servidor', texts(status().slice(-8)));
+    b.core.closeSession(b.sid);
+  } else {
+    ok('La aplicación entra en el servidor', `nick ${b.nick()}`);
+    // Lo que el servidor dice nada más entrar (mensaje del día, modos, avisos) llega en los instantes siguientes.
+    await sleep(3000);
+    // Con cuentas en la red, que no conozca un certificado recién creado sí se dice como error; lo demás no debe serlo.
+    const expected = (l: Line) => mechs !== undefined && /certificado/.test(l.text);
+    const wrong = errors(status()).filter((l) => !expected(l));
+    if (!wrong.length) ok('La ventana de estado no enseña ningún error al entrar');
+    else bad('La ventana de estado enseña errores al entrar', texts(wrong));
+    if (!plain && mechs === undefined) {
+      if (status().some((l) => l.kind !== 'error' && /no ofrece iniciar sesión al conectar/.test(l.text))) ok('Red sin cuentas: se dice sin alarma que el certificado se presenta igual');
+      else bad('Red sin cuentas: falta la explicación sobre el certificado', texts(status().slice(-8)));
+    }
+
+    // La ficha de una persona, pedida como la pediría cualquiera; el «Fin del WHOIS» lo pone Onda, no el servidor.
+    const before = status().length;
+    b.core.input(b.sid, STATUS, `/whois ${b.nick()}`);
+    if (await waitFor(() => status().slice(before).some((l) => /^Fin del WHOIS de /.test(l.text)), 15000)) {
+      const card = status().slice(before);
+      ok('Ficha de una persona (/whois) en la aplicación', `${card.length - 1} dato(s)`);
+      if (!plain) {
+        const seen = card.map((l) => cleanFingerprint(/\b[0-9a-f:]{64,}\b/i.exec(l.text)?.[0] ?? '')).find((fp) => fp.length === 64);
+        if (seen === b.fingerprint) ok('La ficha enseña la huella del certificado de la aplicación', `${seen.slice(0, 16)}…`);
+        else if (seen) bad('La ficha enseña otra huella', `la que sale: ${seen}; la de Onda: ${b.fingerprint}`);
+        else if (/unreal|ergo|oragono|inspircd|solanum/i.test(c.serverVersion)) bad('La ficha no enseña la huella del certificado', texts(card));
+      }
+    } else bad('Ficha de una persona (/whois) en la aplicación', 'no ha llegado entera' + texts(status().slice(before)));
+
     if (c.channel(channel)) {
-      d.join(channel);
-      const both = await waitFor(() => !!d.channel(channel) && [...(c.channel(channel)?.users.values() ?? [])].some((u) => same(u.nick, d.nick)), 15000);
-      if (both) ok('Las dos se ven en el canal', `${d.channel(channel)!.users.size} usuario(s)`);
-      else bad('Las dos se ven en el canal', 'la segunda no ha entrado o la primera no la ve' + lately(b));
+      const room = () => b.shown(channel);
+      b.core.input(b.sid, STATUS, `/join ${channel}`);
+      const both = await waitFor(
+        () => b.events.some((e) => e.type === 'buffer:add' && e.sid === b.sid && same(e.buffer, channel)) && [...(c.channel(channel)?.users.values() ?? [])].some((u) => same(u.nick, b.nick())),
+        15000,
+      );
+      if (both) ok('La aplicación entra en el canal y la primera persona la ve');
+      else bad('La aplicación entra en el canal y la primera persona la ve', texts(status().slice(-6)));
       if (both) {
+        if (stored) {
+          // Lo que se dijo antes de llegar lo pide la aplicación al entrar: tiene que salir, y una sola vez.
+          await waitFor(() => room().some((l) => l.text === first), 10000);
+          await sleep(1500);
+          const old = room().filter((l) => l.text === first);
+          if (old.length === 1 && old[0]!.history) ok('Al llegar, la aplicación enseña lo que se dijo antes', 'una sola vez y marcado como historial');
+          else if (old.length === 1) bad('Lo anterior a la llegada sale sin marcar como historial');
+          else if (!old.length) bad('Al llegar, la aplicación no enseña lo que se dijo antes', texts(room().slice(-6)));
+          else bad('Lo anterior a la llegada sale repetido', `${old.length} veces`);
+        }
         const said = `hola desde ${c.nick} ${Date.now()}`;
         c.say(channel, said);
-        if (await waitFor(() => b.messages.some((m) => m.text === said && same(m.from, c.nick) && same(m.target, channel)), 10000)) ok('Mensaje de una a otra por el canal');
-        else bad('Mensaje de una a otra por el canal', 'no ha llegado' + lately(b));
+        if (await waitFor(() => room().some((l) => l.kind === 'msg' && l.text === said && same(l.nick ?? '', c.nick) && !l.history), 10000)) ok('Mensaje de una persona a la aplicación por el canal');
+        else bad('Mensaje de una persona a la aplicación por el canal', 'no sale en la ventana del canal' + texts(room().slice(-6)));
+        const reply = `hola desde la aplicación ${Date.now()}`;
+        b.core.input(b.sid, channel, reply);
+        const got = await waitFor(() => a.messages.some((m) => m.text === reply && same(m.from, b.nick()) && same(m.target, channel)), 10000);
+        await waitFor(() => room().some((l) => l.text === reply), 5000);
+        await sleep(500);
+        const mine = room().filter((l) => l.text === reply);
+        if (got && mine.length === 1 && mine[0]!.self) ok('La aplicación escribe en el canal', 'la otra persona lo recibe y la aplicación lo enseña una sola vez');
+        else bad('La aplicación escribe en el canal', !got ? 'la otra persona no lo ha recibido' + lately(a) : `la aplicación lo enseña ${mine.length} veces`);
       }
     }
+
     const pm = `privado de prueba ${Date.now()}`;
-    d.say(c.nick, pm);
-    if (await waitFor(() => a.messages.some((m) => m.text === pm && same(m.from, d.nick)), 10000)) {
-      ok('Mensaje privado', `de ${d.nick} a ${c.nick}`);
+    c.say(b.nick(), pm);
+    if (await waitFor(() => b.shown(c.nick).some((l) => l.text === pm && same(l.nick ?? '', c.nick)), 10000)) {
+      ok('Mensaje privado', `la aplicación abre la conversación con ${c.nick}`);
       const back = `recibido ${Date.now()}`;
-      c.say(d.nick, back);
-      if (await waitFor(() => b.messages.some((m) => m.text === back && same(m.from, c.nick)), 10000)) ok('Respuesta por privado');
-      else bad('Respuesta por privado', 'no ha llegado' + lately(a));
-    } else bad('Mensaje privado', 'no ha llegado' + lately(b));
-    d.disconnect('prueba de humo terminada');
+      b.core.input(b.sid, c.nick, back);
+      if (await waitFor(() => a.messages.some((m) => m.text === back && same(m.from, b.nick())), 10000)) ok('Respuesta por privado desde la aplicación');
+      else bad('Respuesta por privado desde la aplicación', 'no ha llegado' + lately(a));
+    } else bad('Mensaje privado', 'no sale en la aplicación' + texts(status().slice(-6)));
+
+    // La lista de canales, como la pide la ventana «Lista de canales». Si la red hace esperar a quien acaba de
+    // llegar (UnrealIRCd tal como viene, un minuto), la aplicación lo dice y la pide sola.
+    const from = b.events.length;
+    type Answer = Ev<'chanlist'> | Ev<'chanlist:error'> | Ev<'chanlist:wait'>;
+    const answers = () => b.events.slice(from).filter((e): e is Answer => (e.type === 'chanlist' || e.type === 'chanlist:error' || e.type === 'chanlist:wait') && e.sid === b.sid);
+    const final = () => answers().find((e) => e.type !== 'chanlist:wait');
+    b.core.input(b.sid, STATUS, '/list');
+    await waitFor(() => answers().length > 0, 20000);
+    const wait = answers().find((e): e is Ev<'chanlist:wait'> => e.type === 'chanlist:wait');
+    if (wait && !final()) {
+      info(`La red no da la lista hasta llevar ${wait.need} s conectado: la aplicación lo dice y la pedirá sola en ${wait.seconds} s`);
+      await waitFor(() => !!final(), (wait.seconds + 20) * 1000);
+    }
+    const listed = final();
+    if (listed?.type === 'chanlist') {
+      const here = listed.channels.some((ch) => same(ch.name, channel));
+      ok(`Lista de canales en la aplicación${wait ? ', pedida sola tras la espera' : ''}`, `${listed.channels.length} canal(es)${here ? `, entre ellos ${channel}` : ''}`);
+    } else if (listed?.type === 'chanlist:error') info(`La red no da la lista de canales y la aplicación lo dice: «${listed.text}»`);
+    else bad('Lista de canales en la aplicación', 'no ha llegado ni se ha explicado por qué' + texts(status().slice(-6)));
+
+    if (trace) {
+      title('Lo que la aplicación ha puesto en su ventana de estado');
+      const motd = new Set(a.numerics.filter((r) => r.command === '372').map(last));
+      const lines = status().filter((l) => !motd.has(l.text));
+      for (const l of lines.slice(0, 90)) console.log(`      [${l.kind}] ${visible(l)}`);
+      if (lines.length > 90) console.log(`      (y ${lines.length - 90} líneas más)`);
+      if (lines.length < status().length) console.log(`      (y ${status().length - lines.length} líneas de mensaje del día)`);
+    }
   }
 
   // ------------------------------------------------------------ lo que la red deja hacer nada más entrar
@@ -285,8 +443,16 @@ async function main(): Promise<void> {
     if (await waitFor(() => !c.channel(channel), 8000)) ok(`Salida de ${channel}`);
     else bad(`Salida de ${channel}`);
   }
+  if (inside) {
+    if (c.channel(channel)) b.core.input(b.sid, channel, `/part ${channel}`);
+    await sleep(500);
+    b.core.closeSession(b.sid);
+  }
+  b.core.shutdown();
   c.disconnect('prueba de humo terminada');
-  await waitFor(() => !c.connected && !d.connected, 5000);
+  await waitFor(() => !c.connected, 5000);
+  // La carpeta de la aplicación (su configuración y el certificado de la prueba) no se queda en el disco.
+  fs.rmSync(b.dir, { recursive: true, force: true });
   console.log(failed ? `\nResultado: ${failed} comprobación(es) fallida(s).` : '\nResultado: todo correcto.');
   process.exit(failed ? 1 : 0);
 }
