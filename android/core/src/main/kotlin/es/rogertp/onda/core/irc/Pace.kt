@@ -18,14 +18,14 @@ class Pace(val base: Long, val step: Long, val chunk: Int, val limit: Long, val 
     }
 
     companion object {
-        /** Lo habitual (UnrealIRCd, Solanum, InspIRCd…): cinco líneas cortas seguidas y después una por segundo; las largas cuestan más. */
+        /** Lo habitual (UnrealIRCd —el de RogerNet—, Solanum, InspIRCd…): cinco líneas cortas seguidas y después una por segundo; las largas cuestan más. */
         val NORMAL = Pace(base = 1000, step = 1000, chunk = 90, limit = 5000)
 
         /** Los más estrictos (ircu y sus derivados, Bahamut, el de IRCnet): cuatro seguidas, luego dos segundos por línea, y muy poco margen para texto sin atender. */
         val STRICT = Pace(base = 2000, step = 1000, chunk = 120, limit = 9000)
 
         /**
-         * Ergo (el servidor de RogerNet) no expulsa, solo retrasa: cinco líneas seguidas y después dos por segundo,
+         * Ergo no expulsa, solo retrasa: cinco líneas seguidas y después dos por segundo,
          * y las primeras peticiones de historial de cada conexión no cuentan, para ponerse al día deprisa.
          */
         val ERGO = Pace(base = 500, step = 0, chunk = 0, limit = 2500, freeHistory = 16)

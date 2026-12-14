@@ -21,7 +21,7 @@ import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * El motor contra un servidor Ergo de verdad (el programa que usa RogerNet). No se ejecuta en la comprobación
+ * El motor contra un servidor Ergo de verdad. No se ejecuta en la comprobación
  * automática: solo si la variable ONDA_ERGO apunta a uno, p. ej. ONDA_ERGO=127.0.0.1:6667 (y, para probar el
  * cifrado, ONDA_ERGO_TLS=127.0.0.1:6697 con certificado propio).
  *

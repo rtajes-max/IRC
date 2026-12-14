@@ -39,9 +39,10 @@ Android cuando está disponible, en el espacio privado de la app.
 En el servidor, la huella se apunta así (más detalle en el `README.md` de la raíz, sección «Certificados y
 operadores de red»):
 
+- **UnrealIRCd** (`unrealircd.conf`; es el programa de RogerNet): en el bloque `oper`,
+  `password "<huella>" { certfp; };` y después `/rehash`.
 - **Ergo** (`ircd.yaml`): en `opers:`, `certfp: "<huella>"` en el operador; con `auto: true` lo es nada más
   conectar.
-- **UnrealIRCd** (`unrealircd.conf`): en el bloque `oper`, `password "<huella>" { certfp; };`.
 
 ## Cómo está organizada
 
@@ -67,8 +68,8 @@ aceptadas). Desde esta carpeta:
 
 Las mismas comprobaciones corren en GitHub con cada cambio (`.github/workflows/android.yml`).
 
-Para probar el motor contra un servidor [Ergo](https://ergo.chat) de verdad (el programa de RogerNet), arranca
-uno en local e indica dónde escucha; sin estas variables, esas pruebas se saltan:
+Para probar el motor contra un servidor [Ergo](https://ergo.chat) de verdad, arranca uno en local e indica dónde
+escucha; sin estas variables, esas pruebas se saltan:
 
 ```sh
 ONDA_ERGO=127.0.0.1:6667 ONDA_ERGO_TLS=127.0.0.1:6697 ./gradlew :core:test --tests '*ErgoTest*'
