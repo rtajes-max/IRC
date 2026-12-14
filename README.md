@@ -24,7 +24,7 @@ y soporte para el IRC moderno. Hecho con Electron y TypeScript. «Onda IRC» es 
 - **Modos y tema del canal** (como la «Channel Central» de mIRC): doble clic en la conversación del canal, Ctrl+M, clic derecho → *Canal ▸ Modos y tema…* o `/channel`. Tema con los anteriores, listas de vetos, excepciones e invitaciones (añadir, cambiar, quitar) y casillas para los modos (+t, +n, +i, +m, +s, clave, límite…).
 - **Menús ordenados y según la situación**: barra de menús *Servidor, Canal, Ver, Herramientas, Ventana, Ayuda*. En las ventanas, copiar y pegar a mano y el resto dentro de *Canal ▸*, *Privado con ▸* o *Servidor ▸*. En los usuarios, doble clic abre un privado y el clic derecho muestra solo lo que procede: privado, información, mencionar, ignorar y, si eres @ o %, dar o quitar op y voz, expulsar y vetar (sin @, una fila gris con el motivo y «Pedir op»); el resto en *Más control ▸*, *Usuario ▸* (whowas, invitar, avisos, *Comprobar su conexión ▸* ‹CTCP›, *Archivos y chat directo ▸* ‹DCC›) y *Operador de red ▸* (solo con +o). Los bots de servicios van siempre al final. Los términos IRC salen como pista gris a la derecha, nunca en la etiqueta. Varios nicks a la vez con Ctrl+clic o Mayús+clic: las MODE se agrupan (`MODE #c +ooo a b c`). Cada pestaña tiene su × para cerrarla. Los cambios de modo se cuentan en castellano llano («luis da op a ana y pepe (+oo)», «ana te quita el op: ya no eres operador (-o)»), con los modos tal cual entre paréntesis.
 - **Todo con el teclado**: cada menú tiene letras de acceso únicas (subrayadas al pulsar Alt), flechas, Inicio/Fin, búsqueda por letra y Esc para volver un nivel; el foco vuelve siempre a donde estaba. Intro acepta y Esc cancela en todos los diálogos. La lista de usuarios, la de canales, las pestañas y la barra de botones se recorren con flechas (ver «Atajos de teclado» más abajo).
-- **Servicios de cada red**: cada red tiene sus propios bots y Onda los reconoce al conectar: Anope (NickServ, ChanServ, MemoServ, OperServ, HostServ) por defecto, Atheme (Libera), Ergo (por la versión del servidor, como RogerNet), IRC-Hispano/ChatHispano (NiCK, CHaN, CReG, MeMO, OPeR), ChatZona, Undernet (X) y QuakeNet (Q). Los menús de usuario, canal y servidor usan los bots de esa red, y `/ns`, `/cs` e `/id` se mandan al bot que toca. En *Herramientas → Servicios de la red…* se cambian los nombres de los bots y los menús (Usuario, Canal, Mi cuenta) en una lista visual: añadir, editar, subir y bajar (Alt+↑/↓), meter en un submenú o sacar (Alt+→/←), con un ejemplo de la orden que se enviará; o como texto con la sintaxis de los popups de mIRC y `$chanbot`, `$nickbot`, `$regbot`, `$chan`, `$nick`, `$?="pregunta"`.
+- **Servicios de cada red**: cada red tiene sus propios bots y Onda los reconoce al conectar: Anope (NickServ, ChanServ, MemoServ, OperServ, HostServ) por defecto, Atheme (Libera), Ergo (por la versión del servidor), IRC-Hispano/ChatHispano (NiCK, CHaN, CReG, MeMO, OPeR), ChatZona, Undernet (X) y QuakeNet (Q). Los menús de usuario, canal y servidor usan los bots de esa red, y `/ns`, `/cs` e `/id` se mandan al bot que toca. En *Herramientas → Servicios de la red…* se cambian los nombres de los bots y los menús (Usuario, Canal, Mi cuenta) en una lista visual: añadir, editar, subir y bajar (Alt+↑/↓), meter en un submenú o sacar (Alt+→/←), con un ejemplo de la orden que se enviará; o como texto con la sintaxis de los popups de mIRC y `$chanbot`, `$nickbot`, `$regbot`, `$chan`, `$nick`, `$?="pregunta"`.
 - **Barras colocables**: la barra de ventanas va arriba, abajo, a la izquierda o a la derecha, y la de estado arriba o abajo (menú Ver, o clic derecho sobre la barra).
 - **Barra de botones y barra de estado**: accesos rápidos arriba (con «Iconos y texto» opcional en su clic derecho; un solo botón Conectar/Desconectar que pregunta antes de desconectar); abajo, reloj, red, nick y ausencia como botones, lag y avisos de lo que acabas de hacer. El título de la ventana muestra también el lag.
 - **Ajustes** (Alt+O): arriba, accesos a servidores y redes, sistema de ausencia, teclas de función, ignorados, scripts, transferencias y registros (lo que antes era el «Panel de control»); debajo, los ajustes generales.
@@ -102,18 +102,7 @@ Es un ajuste de cada red y viene apagado: está plegado al final de los datos de
 
 Lo que hay que apuntar en el servidor depende del programa que use la red. Con la huella que da Onda:
 
-**Ergo** (`ircd.yaml`):
-
-```yaml
-opers:
-    rogelio:
-        class: "server-admin"
-        certfp: "<huella>"
-        auto: true        # operador nada más conectar; sin esta línea se pide con /oper
-        # password: "…"   # en vez de «auto»: exigir además una contraseña (se genera con «ergo genpasswd»)
-```
-
-**UnrealIRCd** (`unrealircd.conf`), pidiéndolo con `/oper`:
+**UnrealIRCd** (`unrealircd.conf`; es el programa de RogerNet), pidiéndolo con `/oper`:
 
 ```
 oper rogelio {
@@ -136,11 +125,24 @@ oper rogelio {
 }
 ```
 
-UnrealIRCd admite también la huella de la clave (`spkifp`), que Onda copia con «Copiar huella SPKI». En cualquier otro servidor la huella es la misma; lo que cambia es dónde se apunta.
+UnrealIRCd admite también la huella de la clave (`spkifp`), que Onda copia con «Copiar huella SPKI». Tras cambiar el archivo, `/rehash`.
+
+**Ergo** (`ircd.yaml`):
+
+```yaml
+opers:
+    rogelio:
+        class: "server-admin"
+        certfp: "<huella>"
+        auto: true        # operador nada más conectar; sin esta línea se pide con /oper
+        # password: "…"   # en vez de «auto»: exigir además una contraseña (se genera con «ergo genpasswd»)
+```
+
+En cualquier otro servidor la huella es la misma; lo que cambia es dónde se apunta.
 
 ## RogerNet (irc.rogertp.es)
 
-- Servidor Ergo; único puerto público: 6697 con TLS.
+- Servidor UnrealIRCd; único puerto público: 6697 con TLS.
 - Cuentas: `/register contraseña` registra tu nick y guarda la cuenta en la red para identificarte sola al entrar (SASL).
   Un nick registrado exige autenticarse.
 - Los mensajes que llegan por los puentes de mensajería usan nicks `Nombre/etiqueta` (`/tg` Telegram, `/wa` WhatsApp, `/sg` Signal, `/rcs` RCS, `/im` iMessage). El cliente los muestra como «Nombre» con la etiqueta de su red, los añade a la lista de nicks del canal en un apartado «Por puentes» y permite mencionarlos y completarlos con Tab.

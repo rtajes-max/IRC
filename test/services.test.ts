@@ -19,7 +19,7 @@ describe('servicios de cada red', () => {
     expect(detectServices(['Undernet'])).toBe('undernet');
     expect(detectServices(['QuakeNet'])).toBe('quakenet');
     expect(detectServices(['EFnet'])).toBe('none');
-    expect(detectServices(['RogerNet', 'RogerNet', 'irc.rogertp.es'], 'ergo-2.14.0')).toBe('ergo');
+    expect(detectServices(['MiRed', 'MiRed', 'irc.mired.example'], 'ergo-2.14.0')).toBe('ergo');
     expect(detectServices(['MiRed'], 'UnrealIRCd-6.1')).toBe('anope');
   });
 
