@@ -1,0 +1,14 @@
+CLAVES DE PRUEBA. No protegen nada y no se usan en ningún servidor: no las uses.
+
+Son certificados autofirmados hechos con OpenSSL (y uno exportado con Onda para escritorio) solo para comprobar
+que la app de Android lee los formatos que hay por ahí. Los usa CertsTest.
+
+  ec-sec1.pem      certificado + clave «EC PRIVATE KEY» (SEC1), sin cifrar
+  rsa-pkcs1.pem    certificado + clave «RSA PRIVATE KEY» (PKCS#1), sin cifrar
+  ed25519.pem      certificado + clave «PRIVATE KEY» (PKCS#8) Ed25519
+  ec.crt           solo el certificado de ec-sec1.pem
+  ec-cifrada.key   su clave, «ENCRYPTED PRIVATE KEY» (PBES2: PBKDF2-SHA256 + AES-256); contraseña: secreto
+  ec-3des.pem      lo mismo en un archivo, con PBKDF2-SHA1 + 3DES; contraseña: secreto
+  rsa-antigua.pem  clave con el cifrado antiguo de OpenSSL (Proc-Type/DEK-Info, AES-256); contraseña: secreto
+  ec-antigua.pem   lo mismo con 3DES; contraseña: secreto
+  escritorio.pem   ec-sec1 exportado por Onda para escritorio con la contraseña «contraseña ñ 1»

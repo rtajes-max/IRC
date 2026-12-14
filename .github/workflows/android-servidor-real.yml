@@ -1,0 +1,45 @@
+name: Servidor real (Android)
+# El motor de la app de Android contra irc.rogertp.es de verdad (RogerNet, con UnrealIRCd): lo que el servidor de
+# mentira de las otras pruebas no puede decir. Dos personas de prueba entran en un canal de usar y tirar, se
+# escriben y salen; no se registran cuentas ni se pide el estado de operador.
+#
+# Se lanza a mano (Actions → «Servidor real (Android)» → «Run workflow») y sola cuando cambia el motor IRC de la
+# app o la propia prueba. No va con cada cambio de pantallas o de documentación: es el servidor de verdad, con
+# gente dentro.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android/core/src/main/**'
+      - 'android/core/src/test/kotlin/es/rogertp/onda/core/engine/RealTest.kt'
+      - '.github/workflows/android-servidor-real.yml'
+permissions:
+  contents: read
+concurrency:
+  # De una en una, también con la de escritorio: el servidor limita las conexiones seguidas desde un mismo sitio.
+  group: servidor-real
+  cancel-in-progress: false
+jobs:
+  motor:
+    name: Motor de Android contra irc.rogertp.es
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+      # Gradle, sus complementos y las bibliotecas se descargan de fuera en cada pasada, y a veces alguna descarga
+      # falla un momento. Se prepara todo aquí, reintentando si lo que falla es una descarga, para que eso no cuente
+      # como un fallo de la prueba y para que al servidor de verdad se entre una sola vez.
+      - name: Preparar (descargas y compilación, con reintentos)
+        run: ci/gradle-con-reintentos.sh :core:testClasses
+      - name: El motor contra el servidor real
+        env:
+          ONDA_REAL: irc.rogertp.es:6697
+        run: ./gradlew :core:test --tests '*RealTest*'
