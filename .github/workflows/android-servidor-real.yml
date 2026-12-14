@@ -34,6 +34,17 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v5
+      # Gradle, sus complementos y las bibliotecas se descargan de fuera en cada pasada, y a veces alguna descarga
+      # falla un momento. Se prepara todo aquí, con reintentos, para que eso no cuente como un fallo de la prueba y
+      # para que al servidor de verdad se entre una sola vez.
+      - name: Preparar (descargas y compilación, con reintentos)
+        run: |
+          for intento in 1 2 3; do
+            ./gradlew :core:testClasses && exit 0
+            echo "No se ha podido preparar (intento $intento de 3)."
+            sleep $((intento * 20))
+          done
+          exit 1
       - name: El motor contra el servidor real
         env:
           ONDA_REAL: irc.rogertp.es:6697
